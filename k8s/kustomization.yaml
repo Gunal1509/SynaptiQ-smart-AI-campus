@@ -10,6 +10,7 @@ resources:
   - secrets.yaml
   - mysql-deployment.yaml
   - mongodb-deployment.yaml
+  - ollama-deployment.yaml
   - node-deployment.yaml
   - fastapi-deployment.yaml
   - frontend-deployment.yaml

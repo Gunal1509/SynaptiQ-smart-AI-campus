@@ -149,16 +149,20 @@ class LLMService:
         messages: List[Dict[str, str]],
         max_tokens: int = 800,
         temperature: float = 0.3,
+        response_format: Optional[str] = None,
     ) -> Tuple[str, str]:
         client = self._get_groq_client()
         if not client:
             raise RuntimeError("GROQ_API_KEY is not configured.")
-        response = client.chat.completions.create(
-            model=self.groq_model,
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        kwargs: Dict[str, Any] = {
+            "model": self.groq_model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if response_format == "json":
+            kwargs["response_format"] = {"type": "json_object"}
+        response = client.chat.completions.create(**kwargs)
         content = (response.choices[0].message.content or "").strip()
         return content, self.groq_model
 
@@ -174,7 +178,9 @@ class LLMService:
         Returns (answer_text, provider_name, model_name).
         """
         if self.provider == "groq":
-            text, model = self._call_groq(messages, max_tokens=max_tokens, temperature=temperature)
+            text, model = self._call_groq(
+                messages, max_tokens=max_tokens, temperature=temperature, response_format=response_format
+            )
             return text, "groq", model
 
         if self.provider == "auto":
@@ -185,7 +191,9 @@ class LLMService:
                 return text, "ollama", model
             except Exception as ollama_err:
                 logger.warning(f"Ollama unavailable in auto mode ({ollama_err}); trying Groq fallback.")
-                text, model = self._call_groq(messages, max_tokens=max_tokens, temperature=temperature)
+                text, model = self._call_groq(
+                    messages, max_tokens=max_tokens, temperature=temperature, response_format=response_format
+                )
                 return text, "groq", model
 
         # Default: free local Ollama

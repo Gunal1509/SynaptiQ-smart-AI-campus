@@ -54,6 +54,18 @@ function AdminPortal() {
     announcement_banner_enabled: 'true'
   });
 
+  // Campus Issues Management State
+  const [issues, setIssues] = useState([]);
+  const [issueStatusFilter, setIssueStatusFilter] = useState('all');
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueNotes, setIssueNotes] = useState({});
+
+  // Leave Requests Management State
+  const [leaves, setLeaves] = useState([]);
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState('all');
+  const [leaveSearch, setLeaveSearch] = useState('');
+  const [leaveNotes, setLeaveNotes] = useState({});
+
   const currentUser = authService.getUser();
 
   const showToast = (text, type = 'success') => {
@@ -65,13 +77,15 @@ function AdminPortal() {
   const fetchAllData = async () => {
     setLoading(true);
     try {
-      const [statsRes, usersRes, logsRes, notifsRes, annRes, setRes] = await Promise.all([
+      const [statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes] = await Promise.all([
         nodeApi.get('/admin/stats').catch(() => ({ data: null })),
         nodeApi.get('/admin/users').catch(() => ({ data: [] })),
         nodeApi.get('/admin/login-activity').catch(() => ({ data: [] })),
         nodeApi.get('/admin/notifications').catch(() => ({ data: [] })),
         nodeApi.get('/admin/announcements').catch(() => ({ data: [] })),
-        nodeApi.get('/admin/settings').catch(() => ({ data: [] }))
+        nodeApi.get('/admin/settings').catch(() => ({ data: [] })),
+        nodeApi.get('/admin/issues').catch(() => ({ data: [] })),
+        nodeApi.get('/admin/leaves').catch(() => ({ data: [] })),
       ]);
 
       if (statsRes.data) setStats(statsRes.data);
@@ -79,6 +93,8 @@ function AdminPortal() {
       if (logsRes.data) setLoginLogs(logsRes.data);
       if (notifsRes.data) setNotifications(notifsRes.data);
       if (annRes.data) setAnnouncements(annRes.data);
+      if (Array.isArray(issuesRes.data)) setIssues(issuesRes.data);
+      if (Array.isArray(leavesRes.data)) setLeaves(leavesRes.data);
 
       if (setRes.data && Array.isArray(setRes.data)) {
         const setMap = {};
@@ -96,7 +112,46 @@ function AdminPortal() {
   };
 
   useEffect(() => {
-    fetchAllData();
+    let cancelled = false;
+    Promise.all([
+      nodeApi.get('/admin/stats').catch(() => ({ data: null })),
+      nodeApi.get('/admin/users').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/login-activity').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/notifications').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/announcements').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/settings').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/issues').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/leaves').catch(() => ({ data: [] })),
+    ])
+      .then(([statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes]) => {
+        if (cancelled) return;
+        if (statsRes.data) setStats(statsRes.data);
+        if (usersRes.data) setUsers(usersRes.data);
+        if (logsRes.data) setLoginLogs(logsRes.data);
+        if (notifsRes.data) setNotifications(notifsRes.data);
+        if (annRes.data) setAnnouncements(annRes.data);
+        if (Array.isArray(issuesRes.data)) setIssues(issuesRes.data);
+        if (Array.isArray(leavesRes.data)) setLeaves(leavesRes.data);
+        if (setRes.data && Array.isArray(setRes.data)) {
+          const setMap = {};
+          setRes.data.forEach((s) => {
+            setMap[s.setting_key] = s.setting_value;
+          });
+          setSettings((prev) => ({ ...prev, ...setMap }));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Failed to load admin data:', err);
+          setToastMsg({ text: 'Failed to load some admin data.', type: 'danger' });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Fetch Database Data for Explorer Tab
@@ -110,10 +165,19 @@ function AdminPortal() {
   };
 
   useEffect(() => {
-    if (activeTab === 'database' && !dbData) {
-      fetchDatabaseExplorer();
-    }
-  }, [activeTab]);
+    if (activeTab !== 'database' || dbData) return undefined;
+    let cancelled = false;
+    nodeApi.get('/admin/database-data')
+      .then((res) => {
+        if (!cancelled && res.data) setDbData(res.data);
+      })
+      .catch((err) => {
+        console.error('Failed to load database explorer data:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, dbData]);
 
   // ----------------------------------------------------------------
   // USER ACTIONS
@@ -193,6 +257,7 @@ function AdminPortal() {
       showToast('Notification deleted', 'info');
       setNotifications(prev => prev.filter(n => n.id !== notifId));
     } catch (err) {
+      console.debug('Delete notification error:', err);
       showToast('Failed to delete notification', 'danger');
     }
   };
@@ -258,6 +323,7 @@ function AdminPortal() {
       showToast('Announcement deleted', 'info');
       setAnnouncements(prev => prev.filter(a => a.id !== annId));
     } catch (err) {
+      console.debug('Delete announcement error:', err);
       showToast('Error deleting announcement', 'danger');
     }
   };
@@ -271,6 +337,7 @@ function AdminPortal() {
       setAnnouncements(prev => prev.map(a => a.id === ann.id ? { ...a, is_active: !a.is_active } : a));
       showToast(`Announcement ${!ann.is_active ? 'activated' : 'deactivated'}`, 'info');
     } catch (err) {
+      console.debug('Toggle announcement error:', err);
       showToast('Failed to toggle status', 'danger');
     }
   };
@@ -288,8 +355,64 @@ function AdminPortal() {
       await nodeApi.put('/admin/settings', { settings: { [key]: newVal } });
       showToast(`System setting "${key}" updated to ${newVal}.`, 'success');
     } catch (err) {
+      console.debug('Toggle setting error:', err);
       showToast('Failed to update setting', 'danger');
       setSettings(settings); // rollback
+    }
+  };
+
+  // ----------------------------------------------------------------
+  // ISSUES & LEAVE REQUEST ACTIONS
+  // ----------------------------------------------------------------
+  const handleUpdateIssue = async (issueId, status) => {
+    setActionLoading(true);
+    try {
+      const resolution_note = issueNotes[issueId] ?? '';
+      await nodeApi.put(`/admin/issues/${issueId}`, { status, resolution_note });
+      setIssues(prev =>
+        prev.map(i =>
+          i.id === issueId
+            ? { ...i, status, resolution_note: resolution_note || i.resolution_note }
+            : i
+        )
+      );
+      showToast(`Issue marked as ${status.replace('_', ' ')}.`, 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to update issue', 'danger');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDeleteIssue = async (issueId) => {
+    if (!window.confirm('Delete this campus issue ticket?')) return;
+    try {
+      await nodeApi.delete(`/admin/issues/${issueId}`);
+      setIssues(prev => prev.filter(i => i.id !== issueId));
+      showToast('Issue removed.', 'info');
+    } catch (err) {
+      console.debug('Delete issue error:', err);
+      showToast('Failed to delete issue', 'danger');
+    }
+  };
+
+  const handleReviewLeave = async (leaveId, status) => {
+    setActionLoading(true);
+    try {
+      const reviewer_note = leaveNotes[leaveId] ?? '';
+      await nodeApi.put(`/admin/leaves/${leaveId}`, { status, reviewer_note });
+      setLeaves(prev =>
+        prev.map(l =>
+          l.id === leaveId
+            ? { ...l, status, reviewer_note: reviewer_note || l.reviewer_note }
+            : l
+        )
+      );
+      showToast(`Leave request ${status}.`, status === 'approved' ? 'success' : 'info');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to update leave request', 'danger');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -298,6 +421,7 @@ function AdminPortal() {
     const matchesSearch =
       (u.name && u.name.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.email && u.email.toLowerCase().includes(userSearch.toLowerCase())) ||
+      (u.roll_no && u.roll_no.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.department && u.department.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.reg_no && u.reg_no.toLowerCase().includes(userSearch.toLowerCase()));
 
@@ -308,6 +432,34 @@ function AdminPortal() {
   });
 
   const pendingUsers = users.filter(u => u.status === 'pending');
+  const openIssuesCount = issues.filter(i => i.status === 'open' || i.status === 'in_progress').length;
+  const pendingLeavesCount = leaves.filter(l => l.status === 'pending').length;
+
+  const filteredIssues = issues.filter(i => {
+    const matchStatus = issueStatusFilter === 'all' || i.status === issueStatusFilter;
+    const q = issueSearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      i.title?.toLowerCase().includes(q) ||
+      i.description?.toLowerCase().includes(q) ||
+      i.student_name?.toLowerCase().includes(q) ||
+      i.student_email?.toLowerCase().includes(q) ||
+      i.roll_no?.toLowerCase().includes(q);
+    return matchStatus && matchSearch;
+  });
+
+  const filteredLeaves = leaves.filter(l => {
+    const matchStatus = leaveStatusFilter === 'all' || l.status === leaveStatusFilter;
+    const q = leaveSearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      l.student_name?.toLowerCase().includes(q) ||
+      l.student_email?.toLowerCase().includes(q) ||
+      l.roll_no?.toLowerCase().includes(q) ||
+      l.reason?.toLowerCase().includes(q) ||
+      l.leave_type?.toLowerCase().includes(q);
+    return matchStatus && matchSearch;
+  });
 
   // Filtered Logs
   const filteredLogs = loginLogs.filter(l => {
@@ -361,9 +513,9 @@ function AdminPortal() {
                   </span>
                 )}
               </div>
-              <h1 className="h2 fw-bold mb-1">Campus Command & Control</h1>
+              <h1 className="h2 fw-bold mb-1">College Management &amp; Campus Control</h1>
               <p className="text-light opacity-75 mb-0 small" style={{ maxWidth: '640px' }}>
-                Master administrative dashboard to manage enrolled students, approve account registrations, audit real-time login activity, publish campus announcements, and inspect portal database records.
+                Centralized college portal to manage student logins &amp; roll-number accounts, resolve campus issues, approve student leave requests, publish announcements, and inspect portal database records.
               </p>
             </div>
 
@@ -409,6 +561,28 @@ function AdminPortal() {
                   <i className="bi bi-people-fill me-2"></i> Users & Approvals
                   {pendingUsers.length > 0 && (
                     <span className="badge bg-danger rounded-pill ms-2">{pendingUsers.length}</span>
+                  )}
+                </button>
+              </li>
+              <li className="nav-item">
+                <button
+                  className={`nav-link text-start text-sm-center rounded-3 fw-semibold py-2 px-3 ${activeTab === 'issues' ? 'active shadow-sm' : 'text-secondary'}`}
+                  onClick={() => setActiveTab('issues')}
+                >
+                  <i className="bi bi-exclamation-octagon me-2"></i> Issues
+                  {openIssuesCount > 0 && (
+                    <span className="badge bg-warning text-dark rounded-pill ms-2">{openIssuesCount}</span>
+                  )}
+                </button>
+              </li>
+              <li className="nav-item">
+                <button
+                  className={`nav-link text-start text-sm-center rounded-3 fw-semibold py-2 px-3 ${activeTab === 'leaves' ? 'active shadow-sm' : 'text-secondary'}`}
+                  onClick={() => setActiveTab('leaves')}
+                >
+                  <i className="bi bi-calendar-check me-2"></i> Leave Requests
+                  {pendingLeavesCount > 0 && (
+                    <span className="badge bg-danger rounded-pill ms-2">{pendingLeavesCount}</span>
                   )}
                 </button>
               </li>
@@ -751,6 +925,7 @@ function AdminPortal() {
                 >
                   <option value="all">All Roles</option>
                   <option value="student">Student</option>
+                  <option value="college">College Staff</option>
                   <option value="admin">Admin</option>
                 </select>
               </div>
@@ -786,7 +961,10 @@ function AdminPortal() {
                           />
                           <div>
                             <div className="fw-semibold text-dark">{u.name || u.student_name || 'Anonymous'}</div>
-                            <div className="text-muted small">{u.email}</div>
+                            <div className="text-muted small">
+                              {u.email}
+                              {(u.roll_no || u.reg_no) ? ` • Roll: ${u.roll_no || u.reg_no}` : ''}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -804,6 +982,10 @@ function AdminPortal() {
                         {u.role === 'admin' ? (
                           <span className="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill">
                             <i className="bi bi-shield-fill me-1"></i> Admin
+                          </span>
+                        ) : u.role === 'college' ? (
+                          <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill">
+                            <i className="bi bi-building-lock me-1"></i> College Staff
                           </span>
                         ) : (
                           <span className="badge bg-light text-secondary border rounded-pill">
@@ -874,7 +1056,18 @@ function AdminPortal() {
                             </button>
                           )}
 
-                          {u.role === 'student' ? (
+                          {u.role === 'student' && (
+                            <button
+                              className="btn btn-outline-primary"
+                              title="Grant College Staff Access"
+                              onClick={() => handleUpdateRole(u.id, 'college')}
+                              disabled={actionLoading}
+                            >
+                              <i className="bi bi-building-up"></i> Set College
+                            </button>
+                          )}
+
+                          {u.role === 'college' && (
                             <button
                               className="btn btn-outline-primary"
                               title="Promote to Admin"
@@ -883,14 +1076,16 @@ function AdminPortal() {
                             >
                               <i className="bi bi-arrow-up-circle"></i> Set Admin
                             </button>
-                          ) : (
+                          )}
+
+                          {u.role !== 'student' && (
                             <button
                               className="btn btn-outline-secondary"
-                              title="Demote to Student"
+                              title="Set to Student"
                               onClick={() => handleUpdateRole(u.id, 'student')}
                               disabled={actionLoading || u.email === 'sivagunal15@gmail.com'}
                             >
-                              <i className="bi bi-arrow-down-circle"></i> Remove Admin
+                              <i className="bi bi-arrow-down-circle"></i> Set Student
                             </button>
                           )}
 
@@ -916,6 +1111,248 @@ function AdminPortal() {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* ----------------------------------------------------------- */}
+        {/* TAB: CAMPUS ISSUES MANAGEMENT */}
+        {/* ----------------------------------------------------------- */}
+        {activeTab === 'issues' && (
+          <div className="card shadow-xs border-0 rounded-4 p-4 bg-white">
+            <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+              <div>
+                <h5 className="fw-bold text-dark mb-1">Campus Issues &amp; Helpdesk Queue</h5>
+                <p className="text-muted small mb-0">
+                  Review, triage, and resolve issues submitted by students across academics, IT, and facilities
+                </p>
+              </div>
+              <div className="d-flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Search title, roll no, student..."
+                  value={issueSearch}
+                  onChange={(e) => setIssueSearch(e.target.value)}
+                  style={{ width: '220px' }}
+                />
+                <select
+                  className="form-select form-select-sm"
+                  value={issueStatusFilter}
+                  onChange={(e) => setIssueStatusFilter(e.target.value)}
+                  style={{ width: '150px' }}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="open">Open</option>
+                  <option value="in_progress">In Progress</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredIssues.length === 0 ? (
+              <div className="text-center py-5 border rounded-3 bg-light">
+                <i className="bi bi-check2-circle fs-1 text-secondary opacity-50 mb-2 d-block"></i>
+                <h6 className="fw-semibold text-dark">No matching issues</h6>
+                <p className="small text-muted mb-0">Student-reported campus issues will appear here for management action.</p>
+              </div>
+            ) : (
+              <div className="d-flex flex-column gap-3">
+                {filteredIssues.map((issue) => (
+                  <div key={issue.id} className="p-3 p-md-4 border rounded-4 bg-light">
+                    <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                      <div>
+                        <div className="d-flex align-items-center gap-2 flex-wrap mb-1">
+                          <span className="fw-bold text-dark">{issue.title}</span>
+                          <span className="badge bg-white text-secondary border rounded-pill">{issue.category}</span>
+                          <span className={`badge rounded-pill text-capitalize ${
+                            issue.priority === 'urgent' || issue.priority === 'high'
+                              ? 'bg-danger-subtle text-danger'
+                              : 'bg-secondary-subtle text-secondary'
+                          }`}>
+                            {issue.priority}
+                          </span>
+                        </div>
+                        <small className="text-muted">
+                          Reported by <strong className="text-dark">{issue.student_name || issue.student_email}</strong>
+                          {issue.roll_no ? ` (${issue.roll_no})` : ''} • {issue.student_email}
+                        </small>
+                      </div>
+                      <span className={`badge rounded-pill px-3 py-1 text-capitalize ${
+                        issue.status === 'resolved' || issue.status === 'closed'
+                          ? 'bg-success-subtle text-success'
+                          : issue.status === 'in_progress'
+                          ? 'bg-primary-subtle text-primary'
+                          : 'bg-warning-subtle text-warning-emphasis'
+                      }`}>
+                        {issue.status.replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    <p className="small text-dark bg-white p-3 rounded-3 border mb-3">{issue.description}</p>
+
+                    <div className="d-flex flex-column flex-md-row gap-2 align-items-md-center">
+                      <input
+                        type="text"
+                        className="form-control form-control-sm flex-grow-1"
+                        placeholder="Add college resolution note for student..."
+                        value={issueNotes[issue.id] ?? issue.resolution_note ?? ''}
+                        onChange={(e) => setIssueNotes({ ...issueNotes, [issue.id]: e.target.value })}
+                      />
+                      <div className="d-flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary"
+                          onClick={() => handleUpdateIssue(issue.id, 'in_progress')}
+                          disabled={actionLoading}
+                        >
+                          In Progress
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-success"
+                          onClick={() => handleUpdateIssue(issue.id, 'resolved')}
+                          disabled={actionLoading}
+                        >
+                          Resolve
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => handleUpdateIssue(issue.id, 'closed')}
+                          disabled={actionLoading}
+                        >
+                          Close
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          onClick={() => handleDeleteIssue(issue.id)}
+                          title="Delete Issue"
+                        >
+                          <i className="bi bi-trash"></i>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ----------------------------------------------------------- */}
+        {/* TAB: STUDENT LEAVE REQUESTS APPROVAL */}
+        {/* ----------------------------------------------------------- */}
+        {activeTab === 'leaves' && (
+          <div className="card shadow-xs border-0 rounded-4 p-4 bg-white">
+            <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+              <div>
+                <h5 className="fw-bold text-dark mb-1">Student Leave Request Approvals</h5>
+                <p className="text-muted small mb-0">
+                  Review medical, on-duty, and personal leave requests submitted by students
+                </p>
+              </div>
+              <div className="d-flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Search roll no, student, reason..."
+                  value={leaveSearch}
+                  onChange={(e) => setLeaveSearch(e.target.value)}
+                  style={{ width: '220px' }}
+                />
+                <select
+                  className="form-select form-select-sm"
+                  value={leaveStatusFilter}
+                  onChange={(e) => setLeaveStatusFilter(e.target.value)}
+                  style={{ width: '150px' }}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending ({pendingLeavesCount})</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredLeaves.length === 0 ? (
+              <div className="text-center py-5 border rounded-3 bg-light">
+                <i className="bi bi-calendar-check fs-1 text-secondary opacity-50 mb-2 d-block"></i>
+                <h6 className="fw-semibold text-dark">No matching leave requests</h6>
+                <p className="small text-muted mb-0">Student leave applications will appear here for approval.</p>
+              </div>
+            ) : (
+              <div className="d-flex flex-column gap-3">
+                {filteredLeaves.map((leave) => (
+                  <div key={leave.id} className="p-3 p-md-4 border rounded-4 bg-light">
+                    <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                      <div>
+                        <div className="d-flex align-items-center gap-2 flex-wrap mb-1">
+                          <span className="fw-bold text-dark">{leave.student_name || leave.student_email}</span>
+                          {leave.roll_no && (
+                            <span className="badge bg-white text-dark border rounded-pill">
+                              Roll: {leave.roll_no}
+                            </span>
+                          )}
+                          {leave.department && (
+                            <span className="badge bg-primary-subtle text-primary rounded-pill">
+                              {leave.department}
+                            </span>
+                          )}
+                          <span className="badge bg-secondary-subtle text-secondary rounded-pill">
+                            {leave.leave_type} • {leave.total_days || 1} {(leave.total_days || 1) === 1 ? 'Day' : 'Days'}
+                          </span>
+                        </div>
+                        <small className="text-muted tabular-nums">
+                          <i className="bi bi-calendar-range me-1 text-primary"></i>
+                          {String(leave.from_date).slice(0, 10)} to {String(leave.to_date).slice(0, 10)} • {leave.student_email}
+                        </small>
+                      </div>
+                      <span className={`badge rounded-pill px-3 py-1 text-capitalize ${
+                        leave.status === 'approved'
+                          ? 'bg-success-subtle text-success'
+                          : leave.status === 'rejected'
+                          ? 'bg-danger-subtle text-danger'
+                          : 'bg-warning-subtle text-warning-emphasis'
+                      }`}>
+                        {leave.status}
+                      </span>
+                    </div>
+
+                    <p className="small text-dark bg-white p-3 rounded-3 border mb-3">{leave.reason}</p>
+
+                    <div className="d-flex flex-column flex-md-row gap-2 align-items-md-center">
+                      <input
+                        type="text"
+                        className="form-control form-control-sm flex-grow-1"
+                        placeholder="Add college approval/rejection remarks..."
+                        value={leaveNotes[leave.id] ?? leave.reviewer_note ?? ''}
+                        onChange={(e) => setLeaveNotes({ ...leaveNotes, [leave.id]: e.target.value })}
+                      />
+                      <div className="d-flex gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-success px-3"
+                          onClick={() => handleReviewLeave(leave.id, 'approved')}
+                          disabled={actionLoading}
+                        >
+                          <i className="bi bi-check-lg me-1"></i>Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger px-3"
+                          onClick={() => handleReviewLeave(leave.id, 'rejected')}
+                          disabled={actionLoading}
+                        >
+                          <i className="bi bi-x-lg me-1"></i>Reject
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

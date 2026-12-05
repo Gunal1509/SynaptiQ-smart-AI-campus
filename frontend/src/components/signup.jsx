@@ -6,6 +6,7 @@ function Signup() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [rollNo, setRollNo] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -35,7 +36,7 @@ function Signup() {
 
     setLoading(true);
     try {
-      const response = await nodeApi.post('/signup', { name, email, password });
+      const response = await nodeApi.post('/signup', { name, email, roll_no: rollNo, password });
       
       // If server specifies approval is required
       if (response.data && response.data.requiresApproval) {
@@ -168,6 +169,22 @@ function Signup() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
+                  />
+                </div>
+              </div>
+
+              <div className="mb-3">
+                <label className="form-label text-dark fw-medium small">University Roll Number (For Roll Sign-In)</label>
+                <div className="input-group">
+                  <span className="input-group-text bg-white border-end-0 text-muted">
+                    <i className="bi bi-person-vcard"></i>
+                  </span>
+                  <input
+                    type="text"
+                    className="form-control border-start-0 ps-0"
+                    placeholder="e.g. 717822P101"
+                    value={rollNo}
+                    onChange={(e) => setRollNo(e.target.value)}
                   />
                 </div>
               </div>

@@ -1,8 +1,11 @@
+import hashlib
 import logging
+import threading
 import numpy as np
 from typing import List, Union
 
 logger = logging.getLogger(__name__)
+
 
 class EmbeddingService:
     """
@@ -13,26 +16,30 @@ class EmbeddingService:
 
     _instance = None
     _model = None
+    _lock = threading.Lock()
 
     def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super(EmbeddingService, cls).__new__(cls)
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = super(EmbeddingService, cls).__new__(cls)
         return cls._instance
 
     def _get_model(self):
         if self._model is None:
-            try:
-                import os
-                from sentence_transformers import SentenceTransformer
-                model_name = os.getenv("CUSTOM_EMBEDDING_MODEL", "").strip()
-                if not model_name or not os.path.exists(model_name):
-                    model_name = "all-MiniLM-L6-v2"
-                logger.info(f"Loading SentenceTransformer('{model_name}')...")
-                self._model = SentenceTransformer(model_name)
-                logger.info(f"SentenceTransformer model '{model_name}' loaded successfully.")
-            except Exception as e:
-                logger.warning(f"Failed to initialize SentenceTransformer: {e}. Using deterministic fallback encoder.")
-                self._model = "fallback"
+            with self._lock:
+                if self._model is None:
+                    try:
+                        import os
+                        from sentence_transformers import SentenceTransformer
+                        model_name = os.getenv("CUSTOM_EMBEDDING_MODEL", "").strip()
+                        if not model_name or not os.path.exists(model_name):
+                            model_name = "all-MiniLM-L6-v2"
+                        logger.info(f"Loading SentenceTransformer('{model_name}')...")
+                        self._model = SentenceTransformer(model_name)
+                        logger.info(f"SentenceTransformer model '{model_name}' loaded successfully.")
+                    except Exception as e:
+                        logger.warning(f"Failed to initialize SentenceTransformer: {e}. Using deterministic fallback encoder.")
+                        self._model = "fallback"
         return self._model
 
     def encode(self, texts: Union[str, List[str]]) -> np.ndarray:
@@ -57,7 +64,8 @@ class EmbeddingService:
             # Token-based distribution
             words = t.lower().split()
             for i, w in enumerate(words):
-                h = abs(hash(w)) % dim
+                digest = hashlib.sha256(w.encode("utf-8")).digest()
+                h = int.from_bytes(digest[:4], "big") % dim
                 vec[h] += 1.0 / (1.0 + (i * 0.1))
             norm = np.linalg.norm(vec)
             if norm > 1e-6:

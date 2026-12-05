@@ -41,9 +41,40 @@ const YouTubeRecommendations = () => {
     }
   };
 
+  const handleTopicChange = (newTopic) => {
+    setLoading(true);
+    setError('');
+    setSelectedTopicFilter(newTopic);
+  };
+
   useEffect(() => {
-    fetchRecommendations(selectedTopicFilter);
-  }, [selectedTopicFilter]);
+    let cancelled = false;
+    const params = { limit: 5 };
+    if (selectedTopicFilter) params.topic = selectedTopicFilter;
+    if (email) params.email = email;
+
+    pythonApi.get('/recommendations', { params })
+      .then((res) => {
+        if (cancelled || !res.data) return;
+        setTopic(res.data.topic || '');
+        setReason(res.data.reason || '');
+        setLearningGap(res.data.learning_gap || null);
+        setRecommendations(res.data.recommendations || []);
+        setError('');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to fetch recommendations:', err);
+        setError('Unable to load personalized recommendations. Please verify the AI backend service.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTopicFilter, email]);
 
   const handleWatchVideo = (video) => {
     setActiveVideoModal(video);
@@ -89,7 +120,7 @@ const YouTubeRecommendations = () => {
           <select
             className="form-select form-select-sm"
             value={selectedTopicFilter}
-            onChange={(e) => setSelectedTopicFilter(e.target.value)}
+            onChange={(e) => handleTopicChange(e.target.value)}
             style={{ width: '190px' }}
           >
             <option value="">🎯 Auto (AI Gap Detection)</option>

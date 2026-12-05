@@ -11,68 +11,88 @@ const Profiles = () => {
   const [phone, setPhone] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [photoPreview, setPhotoPreview] = useState('');
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
 
   useEffect(() => {
+    let cancelled = false;
     if (email) {
       nodeApi.get(`/profile/${email}`)
         .then((res) => {
-          if (res.data) {
-            setStudentName(res.data.student_name || '');
-            setRegNo(res.data.reg_no || '');
-            setDepartment(res.data.department || '');
-            setYear(res.data.year || '');
-            setPhone(res.data.phone || '');
-            if (res.data.profile_photo) {
-              setPhotoUrl(res.data.profile_photo);
-              setPhotoPreview(res.data.profile_photo);
-            }
+          if (cancelled || !res.data) return;
+          setStudentName(res.data.student_name || '');
+          setRegNo(res.data.reg_no || '');
+          setDepartment(res.data.department || '');
+          setYear(res.data.year || '');
+          setPhone(res.data.phone || '');
+          if (res.data.profile_photo) {
+            setPhotoUrl(res.data.profile_photo);
+            setPhotoPreview(res.data.profile_photo);
           }
         })
         .catch((err) => {
           console.error('Failed to load profile', err);
         })
         .finally(() => {
-          setFetching(false);
+          if (!cancelled) setFetching(false);
         });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [email]);
 
   const handlePhotoChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          // Resize large images to maximum 800px while maintaining aspect ratio
-          const maxDim = 800;
-          let width = img.width;
-          let height = img.height;
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          setPhotoPreview(optimizedDataUrl);
-          setPhotoUrl(optimizedDataUrl);
-        };
-        img.src = event.target.result;
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPhotoProcessing(true);
+    setStatusMessage({ type: '', text: '' });
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setPhotoProcessing(false);
+      setStatusMessage({ type: 'danger', text: 'Failed to read selected image file.' });
+    };
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onerror = () => {
+        setPhotoProcessing(false);
+        setStatusMessage({
+          type: 'danger',
+          text: 'Unsupported image format. Please choose a JPG, PNG, or WEBP photo.',
+        });
       };
-      reader.readAsDataURL(file);
-    }
+      img.onload = () => {
+        // Resize large images to maximum 512px while maintaining aspect ratio
+        const maxDim = 512;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        setPhotoPreview(optimizedDataUrl);
+        setPhotoUrl(optimizedDataUrl);
+        setPhotoProcessing(false);
+      };
+      img.src = event.target.result;
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSave = async (e) => {
@@ -300,9 +320,14 @@ const Profiles = () => {
                     <button
                       type="submit"
                       className="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-sm"
-                      disabled={loading}
+                      disabled={loading || photoProcessing}
                     >
-                      {loading ? (
+                      {photoProcessing ? (
+                        <>
+                          <span className="spinner-border spinner-border-sm" role="status"></span>
+                          <span>Processing Photo...</span>
+                        </>
+                      ) : loading ? (
                         <>
                           <span className="spinner-border spinner-border-sm" role="status"></span>
                           <span>Saving Profile...</span>

@@ -14,7 +14,7 @@ const Layout = ({ children }) => {
 
   const email = authService.getEmail();
   const currentUser = authService.getUser();
-  const isAdmin = currentUser && currentUser.role === 'admin';
+  const isAdmin = currentUser && ['admin', 'college'].includes(currentUser.role);
 
   const fetchNotifications = () => {
     if (authService.isAuthenticated()) {
@@ -77,8 +77,9 @@ const Layout = ({ children }) => {
     { name: 'AI Copilot', path: '/aiassisstant', icon: 'bi-chat-dots' },
     { name: 'Exam Readiness', path: '/examsprint', icon: 'bi-lightning-charge' },
     { name: 'Timetable', path: '/timetable', icon: 'bi-calendar3' },
+    { name: 'Leave & Issues', path: '/leaves', icon: 'bi-calendar-check' },
     { name: 'Profile', path: '/profiles', icon: 'bi-person-badge' },
-    ...(isAdmin ? [{ name: 'Admin Portal', path: '/admin', icon: 'bi-shield-lock-fill', isAdminItem: true }] : [])
+    ...(isAdmin ? [{ name: 'College Portal', path: '/admin', icon: 'bi-building-lock', isAdminItem: true }] : [])
   ];
 
   const markAllNotificationsRead = async () => {
@@ -86,7 +87,9 @@ const Layout = ({ children }) => {
       await nodeApi.put('/notifications/read-all');
       setUnreadNotifsCount(0);
       setLiveNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-    } catch (e) {}
+    } catch (err) {
+      console.debug('Failed to mark notifications read:', err);
+    }
   };
 
   const markSingleRead = async (notifId) => {
@@ -94,7 +97,9 @@ const Layout = ({ children }) => {
       await nodeApi.put(`/notifications/${notifId}/read`);
       setLiveNotifications(prev => prev.map(n => n.id === notifId ? ({ ...n, is_read: true }) : n));
       setUnreadNotifsCount(prev => Math.max(0, prev - 1));
-    } catch (e) {}
+    } catch (err) {
+      console.debug('Failed to mark notification read:', err);
+    }
   };
 
   const getPageTitle = () => {

@@ -1,44 +1,72 @@
 import os
+import re
+import uuid
+import datetime
+from typing import Any, Dict
 from dotenv import load_dotenv
+
 load_dotenv()
 
-from fastapi import FastAPI, File, UploadFile, Form
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from pymongo import MongoClient
-import datetime
 
 from routes.recommendation_routes import recommendation_router
 from routes.rag_routes import rag_router
+from services.auth_service import get_current_user
+from services.db_service import get_mongo_database
 from services.llm_service import llm_service
 
-SECRET_KEY = os.getenv("JWT_SECRET", "synaptiqsecret2026")
-ALGORITHM = "HS256"
+if not os.getenv("JWT_SECRET", "").strip():
+    raise RuntimeError("FATAL: JWT_SECRET environment variable is required.")
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".pptx", ".txt", ".md", ".csv"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
+
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost").split(",")
+    if origin.strip()
+]
+cors_origin_regex = os.getenv(
+    "CORS_ORIGIN_REGEX",
+    r"^https://[a-z0-9-]+\.trycloudflare\.com$|^https?://(\d{1,3}\.){3}\d{1,3}(:\d+)?$|^https?://localhost(:\d+)?$"
+)
 
 app = FastAPI(title="SYNAPTIQ AI Services", version="2.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_origin_regex=cors_origin_regex,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 app.include_router(recommendation_router)
 app.include_router(rag_router)
 
-mongo_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017/")
-mongo_db_name = os.getenv("MONGODB_DB", "ai_campus")
-mongo_client = MongoClient(mongo_uri)
-db = mongo_client[mongo_db_name]
-collection = db['uploads']
+db = get_mongo_database()
+collection = db["uploads"]
+
 
 @app.get("/llm/status")
-async def llm_status():
+def llm_status():
     return llm_service.get_status()
 
 
 @app.post("/ask")
-async def ask(question: str = Form(...)):
+def ask(
+    question: str = Form(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    q_clean = question.strip()
+    if not q_clean:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Question cannot be empty.")
+
     try:
         answer_text, provider, model = llm_service.chat_completion(
             messages=[
                 {
                     "role": "user",
-                    "content": question,
+                    "content": q_clean,
                 }
             ],
             max_tokens=900,
@@ -54,43 +82,89 @@ async def ask(question: str = Form(...)):
             "answer": (
                 f"Free local Ollama model is not ready yet ({exc}).\n\n"
                 "To enable free local AI inference:\n"
-                "1. Install Ollama from https://ollama.com/download (or `winget install Ollama.Ollama`)\n"
-                "2. Pull a free model: `ollama pull llama3.2`\n"
+                "1. Install Ollama from https://ollama.com/download\n"
+                "2. Pull a free model: `ollama pull llama3.2:1b`\n"
                 "3. Ensure Ollama is running (`ollama serve`) on `http://localhost:11434`."
             ),
             "offline": True,
         }
-@app.post('/upload')
-async def upload(
-fileName:str=Form(...),
-email:str=Form(...),
-userId:str=Form(...),
-fileType:str=Form(...),
-file:UploadFile=File(...)
+
+
+@app.post("/upload")
+def upload(
+    fileName: str = Form(...),
+    email: str = Form(""),
+    userId: str = Form(""),
+    fileType: str = Form("pdf"),
+    file: UploadFile = File(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    os.makedirs("uploads", exist_ok=True)
-    file_path=f"uploads/{file.filename}"
-    with open(file_path,"wb") as f:
-        f.write(
-           await file.read()
+    raw_name = os.path.basename((file.filename or "").strip())
+    if not raw_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded filename is missing.")
+
+    _, ext = os.path.splitext(raw_name.lower())
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file extension '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
-    file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
-    now_iso = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
+    unique_name = f"{uuid.uuid4().hex[:12]}_{safe_name}"
+    os.makedirs("uploads", exist_ok=True)
+    file_path = os.path.join("uploads", unique_name)
 
-    result = collection.insert_one({
-       "fileName":fileName,
-       "email":email,
-       "userId":userId,
-       "fileType":fileType,
-       "filePath":file_path,
-       "fileSize":file_size,
-       "uploadedAt":now_iso
-    })
+    total_bytes = 0
+    try:
+        with open(file_path, "wb") as f:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Uploaded file exceeds the 25 MB maximum size limit.",
+                    )
+                f.write(chunk)
+    except HTTPException:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        raise
+    except OSError as exc:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to store uploaded file: {exc}",
+        )
 
-    return{
-      "message":"File uploaded successfully",
-      "fileId": str(result.inserted_id),
-      "fileName": fileName,
-      "filePath": file_path
+    owner_email = current_user["email"]
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+    try:
+        result = collection.insert_one({
+            "fileName": fileName.strip() or raw_name,
+            "email": owner_email,
+            "userId": userId.strip() or owner_email,
+            "fileType": (fileType or ext.lstrip(".")).strip().lower(),
+            "filePath": file_path,
+            "fileSize": total_bytes,
+            "uploadedAt": now_iso,
+        })
+    except Exception as exc:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to catalog uploaded file: {exc}",
+        )
+
+    return {
+        "message": "File uploaded successfully",
+        "fileId": str(result.inserted_id),
+        "fileName": fileName.strip() or raw_name,
+        "filePath": file_path,
     }

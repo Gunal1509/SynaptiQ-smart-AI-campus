@@ -4,38 +4,60 @@ import { nodeApi, authService } from '../services/api';
 
 function Login({ setuser }) {
   const navigate = useNavigate();
-  const [email, setEmail] = useState('');
+  const [portalType, setPortalType] = useState('student'); // 'student' | 'college'
+  const [studentMethod, setStudentMethod] = useState('email'); // 'email' | 'roll'
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const handlePortalSwitch = (nextPortal) => {
+    setPortalType(nextPortal);
+    setErrorMsg('');
+    setIdentifier('');
+    setPassword('');
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setErrorMsg('');
 
-    if (!email || !password) {
-      setErrorMsg('Please enter both email and password.');
+    if (!identifier.trim() || !password) {
+      setErrorMsg(
+        portalType === 'college'
+          ? 'Please enter your College Management email and password.'
+          : studentMethod === 'roll'
+          ? 'Please enter your Roll Number and password.'
+          : 'Please enter both email and password.'
+      );
       return;
     }
 
     setLoading(true);
     try {
-      const response = await nodeApi.post('/login', { email, password });
+      const response = await nodeApi.post('/login', {
+        identifier: identifier.trim(),
+        password,
+        portalType,
+      });
+
       if (response.data && response.data.token) {
-        authService.setSession(
-          response.data.token,
-          email,
-          response.data.user || { email }
-        );
+        const userObj = response.data.user || { email: identifier.trim() };
+        authService.setSession(response.data.token, userObj.email, userObj);
 
         if (setuser) {
-          setuser({ email, ...(response.data.user || {}) });
+          setuser(userObj);
         }
-        navigate('/dashboard');
+
+        if (portalType === 'college' || ['admin', 'college'].includes(userObj.role)) {
+          navigate(portalType === 'college' ? '/admin' : '/dashboard');
+        } else {
+          navigate('/dashboard');
+        }
       }
     } catch (error) {
-      if (error.response && error.response.data && error.response.data.message) {
+      if (error.response?.data?.message) {
         setErrorMsg(error.response.data.message);
       } else {
         setErrorMsg('Unable to connect to authentication server. Please check your network.');
@@ -73,27 +95,32 @@ function Login({ setuser }) {
           {/* Hero Content */}
           <div className="my-auto py-5" style={{ maxWidth: '480px' }}>
             <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-2 mb-3">
-              <i className="bi bi-stars me-1"></i> Academic Workspace 2026
+              <i className={`bi ${portalType === 'college' ? 'bi-building-lock' : 'bi-stars'} me-1`}></i>
+              {portalType === 'college' ? 'College Management Portal' : 'Academic Workspace 2026'}
             </span>
             <h1 className="display-6 fw-bold mb-3 tracking-tight text-white">
-              The intelligent portal for campus life and academic success.
+              {portalType === 'college'
+                ? 'Centralized governance for campus operations.'
+                : 'The intelligent portal for campus life and academic success.'}
             </h1>
             <p className="text-secondary fs-6 leading-relaxed mb-4">
-              Access lecture syllabus repositories, query your documents using RAG, schedule classes, and tap into instant course assistance with our dedicated AI copilot.
+              {portalType === 'college'
+                ? 'Manage student accounts and logins, resolve campus issues, review student leave requests, and publish campus-wide announcements from one console.'
+                : 'Sign in with your campus email or university roll number to access lecture RAG, AI exam readiness, leave requests, and personalized recommendations.'}
             </p>
 
             <div className="d-flex flex-column gap-2">
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
-                <span>Secure JWT-authenticated academic access</span>
+                <span>Student sign-in via Campus Email or Roll Number</span>
               </div>
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
-                <span>Retrieval-Augmented Generation (RAG) for lecture notes</span>
+                <span>College Portal for issues, announcements, users & leave approvals</span>
               </div>
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
-                <span>Interactive timetable and dynamic course syllabus</span>
+                <span>RAG syllabus assistant, AI copilot & exam diagnostics</span>
               </div>
             </div>
           </div>
@@ -106,7 +133,7 @@ function Login({ setuser }) {
 
         {/* Right Form Column */}
         <div className="col-lg-6 d-flex align-items-center justify-content-center p-4 p-md-5">
-          <div className="w-100 card border rounded-4 bg-white p-4 p-sm-5 shadow-sm fade-slide-up" style={{ maxWidth: '450px' }}>
+          <div className="w-100 card border rounded-4 bg-white p-4 p-sm-5 shadow-sm fade-slide-up" style={{ maxWidth: '460px' }}>
             {/* Mobile Header */}
             <div className="d-flex align-items-center gap-2 mb-4 d-lg-none">
               <div
@@ -118,13 +145,79 @@ function Login({ setuser }) {
               <h5 className="fw-bold mb-0 tracking-tight">Synaptic<span className="text-primary">Q</span></h5>
             </div>
 
-            <div className="mb-4">
-              <h2 className="fw-bold text-dark mb-1">Sign in to your account</h2>
-              <p className="text-muted small mb-0">Enter your campus credentials to access your dashboard</p>
+            {/* Portal Mode Switcher: Student vs College Management */}
+            <div className="p-1 bg-light border rounded-3 mb-4">
+              <div className="nav nav-pills nav-fill gap-1">
+                <button
+                  type="button"
+                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                    portalType === 'student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  }`}
+                  onClick={() => handlePortalSwitch('student')}
+                >
+                  <i className="bi bi-person-badge"></i>
+                  <span>Student Login</span>
+                </button>
+                <button
+                  type="button"
+                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                    portalType === 'college' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  }`}
+                  onClick={() => handlePortalSwitch('college')}
+                >
+                  <i className="bi bi-building-lock"></i>
+                  <span>College Portal</span>
+                </button>
+              </div>
             </div>
 
+            <div className="mb-3">
+              <h2 className="fw-bold text-dark mb-1">
+                {portalType === 'college' ? 'College Management Sign In' : 'Sign in to your account'}
+              </h2>
+              <p className="text-muted small mb-0">
+                {portalType === 'college'
+                  ? 'Authorized administrators & college staff access to manage issues, users, leaves, and announcements'
+                  : 'Log in with your campus email or roll number'}
+              </p>
+            </div>
+
+            {/* Student Method Switcher: Email vs Roll Number */}
+            {portalType === 'student' && (
+              <div className="d-flex gap-2 mb-3">
+                <button
+                  type="button"
+                  className={`btn btn-sm flex-grow-1 rounded-3 ${
+                    studentMethod === 'email' ? 'btn-primary' : 'btn-light border text-secondary'
+                  }`}
+                  onClick={() => {
+                    setStudentMethod('email');
+                    setIdentifier('');
+                    setErrorMsg('');
+                  }}
+                >
+                  <i className="bi bi-envelope me-1"></i>
+                  Campus Email
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm flex-grow-1 rounded-3 ${
+                    studentMethod === 'roll' ? 'btn-primary' : 'btn-light border text-secondary'
+                  }`}
+                  onClick={() => {
+                    setStudentMethod('roll');
+                    setIdentifier('');
+                    setErrorMsg('');
+                  }}
+                >
+                  <i className="bi bi-person-vcard me-1"></i>
+                  Roll Number
+                </button>
+              </div>
+            )}
+
             {errorMsg && (
-              <div className="alert alert-danger d-flex align-items-center gap-2 py-2 px-3 rounded-3 small mb-4" role="alert">
+              <div className="alert alert-danger d-flex align-items-center gap-2 py-2 px-3 rounded-3 small mb-3" role="alert">
                 <i className="bi bi-exclamation-triangle-fill"></i>
                 <div>{errorMsg}</div>
               </div>
@@ -132,17 +225,29 @@ function Login({ setuser }) {
 
             <form onSubmit={handleLogin}>
               <div className="mb-3">
-                <label className="form-label text-dark fw-medium small">Campus Email Address</label>
+                <label className="form-label text-dark fw-medium small">
+                  {portalType === 'college'
+                    ? 'College Staff / Admin Email'
+                    : studentMethod === 'roll'
+                    ? 'University Roll Number'
+                    : 'Campus Email Address'}
+                </label>
                 <div className="input-group">
                   <span className="input-group-text bg-white border-end-0 text-muted">
-                    <i className="bi bi-envelope"></i>
+                    <i className={`bi ${studentMethod === 'roll' && portalType === 'student' ? 'bi-person-vcard' : 'bi-envelope'}`}></i>
                   </span>
                   <input
-                    type="email"
+                    type={studentMethod === 'roll' && portalType === 'student' ? 'text' : 'email'}
                     className="form-control border-start-0 ps-0"
-                    placeholder="student@campus.edu"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={
+                      portalType === 'college'
+                        ? 'admin@synaptiq.edu'
+                        : studentMethod === 'roll'
+                        ? 'e.g. 717822P101'
+                        : 'student@campus.edu'
+                    }
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
                     required
                   />
                 </div>
@@ -151,7 +256,6 @@ function Login({ setuser }) {
               <div className="mb-4">
                 <div className="d-flex justify-content-between align-items-center mb-1">
                   <label className="form-label text-dark fw-medium small mb-0">Password</label>
-                  <a href="#" className="small text-primary text-decoration-none fw-medium">Forgot?</a>
                 </div>
                 <div className="input-group">
                   <span className="input-group-text bg-white border-end-0 text-muted">
@@ -189,19 +293,21 @@ function Login({ setuser }) {
                   </>
                 ) : (
                   <>
-                    <span>Sign In</span>
+                    <span>{portalType === 'college' ? 'Enter College Portal' : 'Sign In'}</span>
                     <i className="bi bi-arrow-right"></i>
                   </>
                 )}
               </button>
             </form>
 
-            <div className="mt-4 pt-3 border-top text-center">
-              <span className="text-muted small">Don't have an account yet? </span>
-              <Link to="/signup" className="small text-primary fw-semibold text-decoration-none">
-                Create Account
-              </Link>
-            </div>
+            {portalType === 'student' && (
+              <div className="mt-4 pt-3 border-top text-center">
+                <span className="text-muted small">Don&apos;t have an account yet? </span>
+                <Link to="/signup" className="small text-primary fw-semibold text-decoration-none">
+                  Create Account
+                </Link>
+              </div>
+            )}
           </div>
         </div>
       </div>

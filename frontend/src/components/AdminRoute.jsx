@@ -9,7 +9,7 @@ const AdminRoute = ({ children }) => {
     return <Navigate to="/" replace />;
   }
 
-  const isAdmin = user && user.role === 'admin';
+  const isAdmin = user && ['admin', 'college'].includes(user.role);
 
   if (!isAdmin) {
     return (
@@ -23,7 +23,7 @@ const AdminRoute = ({ children }) => {
           </div>
           <h3 className="fw-bold text-dark mb-2">Access Denied</h3>
           <p className="text-muted small mb-4">
-            The Admin Portal is restricted to authorized campus administrators. Your current account (<span className="fw-medium text-dark">{user?.email || 'Student'}</span>) does not have administrator privileges.
+            The College Management Portal is restricted to authorized college staff and administrators. Your current account (<span className="fw-medium text-dark">{user?.email || 'Student'}</span>) does not have management privileges.
           </p>
           <div className="d-flex justify-content-center gap-2">
             <Link to="/dashboard" className="btn btn-primary px-4 rounded-3">

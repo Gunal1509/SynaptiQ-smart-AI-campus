@@ -31,7 +31,22 @@ const Uploads = () => {
   };
 
   useEffect(() => {
-    fetchUploadedFiles();
+    let cancelled = false;
+    pythonApi.get('/files', { params: { email } })
+      .then((res) => {
+        if (!cancelled && res.data && res.data.files) {
+          setUploadedFiles(res.data.files);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to fetch uploaded repository files:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setFetchingFiles(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [email]);
 
   const handleFileDrop = (e) => {

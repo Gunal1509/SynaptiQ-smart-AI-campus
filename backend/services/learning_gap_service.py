@@ -1,7 +1,7 @@
 import os
 import logging
 from typing import Dict, Any, Optional, List
-from pymongo import MongoClient
+from .db_service import get_mongo_database
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +27,9 @@ class LearningGapService:
         self.mongo_uri = mongo_uri or os.getenv("MONGODB_URI", "mongodb://localhost:27017/")
         self.db_name = db_name or os.getenv("MONGODB_DB", "ai_campus")
         try:
-            self.client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=2000)
-            self.db = self.client[self.db_name]
+            self.db = get_mongo_database(self.mongo_uri, self.db_name)
         except Exception as e:
             logger.warning(f"MongoDB connection in LearningGapService deferred: {e}")
-            self.client = None
             self.db = None
 
     def detect_primary_gap(self, email: str, explicit_topic: Optional[str] = None) -> Dict[str, Any]:

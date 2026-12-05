@@ -2,14 +2,14 @@ import os
 import re
 import json
 import random
+import threading
 import zipfile
 import xml.etree.ElementTree as ET
 import datetime
 import logging
 from typing import Optional, List, Dict, Any, Tuple
 from bson import ObjectId
-from fastapi import APIRouter, Form, HTTPException, status, Query
-from pymongo import MongoClient
+from fastapi import APIRouter, Depends, Form, HTTPException, status, Query
 import numpy as np
 import faiss
 from pypdf import PdfReader
@@ -17,6 +17,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from services.auth_service import get_current_user
+from services.db_service import get_mongo_database
 from services.embedding_service import EmbeddingService
 from services.llm_service import llm_service
 
@@ -24,24 +26,15 @@ logger = logging.getLogger(__name__)
 
 rag_router = APIRouter(tags=["RAG & Repository"])
 
-# MongoDB connection
-mongo_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017/")
-mongo_db_name = os.getenv("MONGODB_DB", "ai_campus")
-mongo_client = MongoClient(mongo_uri)
-db = mongo_client[mongo_db_name]
-uploads_collection = db['uploads']
+# Shared MongoDB connection
+db = get_mongo_database()
+uploads_collection = db["uploads"]
 
-# Active RAG state with normalized FAISS IndexFlatIP
-active_rag_state: Dict[str, Any] = {
-    "file_id": None,
-    "file_name": None,
-    "file_path": None,
-    "chunks": [],
-    "chunk_metadata": [],
-    "index": None,
-    "chunk_count": 0,
-    "indexed_at": None,
-}
+# Per-file FAISS cache + per-user active file tracking (thread-safe)
+_rag_lock = threading.Lock()
+_rag_index_cache: Dict[str, Dict[str, Any]] = {}
+_active_file_by_user: Dict[str, str] = {}
+_file_generations: Dict[str, int] = {}
 
 
 def recursive_semantic_split(text: str, max_chunk_chars: int = 950, overlap_chars: int = 160) -> List[str]:
@@ -143,14 +136,44 @@ def synthesize_extractive_fallback(question: str, chunks: List[str], file_name: 
     )
 
 
+def _assert_file_access(doc: Dict[str, Any], current_user: Dict[str, Any]) -> None:
+    if current_user.get("role") == "admin":
+        return
+    if doc.get("email") != current_user.get("email"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: you do not own this file.",
+        )
+
+
+def _validate_object_id(file_id: str) -> ObjectId:
+    fid = (file_id or "").strip()
+    if not ObjectId.is_valid(fid):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid file ID format.",
+        )
+    return ObjectId(fid)
+
+
 @rag_router.get("/files")
-async def list_uploaded_files(email: Optional[str] = Query(None)):
+def list_uploaded_files(
+    email: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
-    Retrieve all course materials and syllabus files uploaded by the student.
+    Retrieve course materials and syllabus files belonging to the authenticated user
+    (or filtered by email for admins).
     """
-    query = {}
-    if email and email.strip():
-        query["email"] = email.strip()
+    if current_user.get("role") == "admin" and email and email.strip():
+        target_email = email.strip()
+    else:
+        target_email = current_user["email"]
+
+    query = {"email": target_email}
+
+    with _rag_lock:
+        user_active_id = _active_file_by_user.get(current_user["email"])
 
     try:
         cursor = uploads_collection.find(query).sort("_id", -1)
@@ -158,19 +181,19 @@ async def list_uploaded_files(email: Optional[str] = Query(None)):
         for doc in cursor:
             f_path = doc.get("filePath", "")
             exists = os.path.exists(f_path) if f_path else False
-            size = os.path.getsize(f_path) if exists else 0
+            size = os.path.getsize(f_path) if exists else doc.get("fileSize", 0)
 
             files_list.append({
                 "id": str(doc["_id"]),
                 "fileName": doc.get("fileName", "Untitled Document"),
                 "fileType": doc.get("fileType", "pdf"),
-                "filePath": f_path,
+                "filePath": os.path.basename(f_path) if f_path else "",
                 "email": doc.get("email", ""),
                 "userId": doc.get("userId", ""),
-                "uploadedAt": doc.get("uploadedAt", doc.get("createdAt", datetime.datetime.utcnow().strftime("%Y-%m-%d"))),
+                "uploadedAt": doc.get("uploadedAt", doc.get("createdAt", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))),
                 "fileSize": size,
                 "isPdf": str(doc.get("fileType", "")).lower() == "pdf" or str(f_path).lower().endswith(".pdf"),
-                "isActiveInRag": (str(doc["_id"]) == str(active_rag_state.get("file_id"))),
+                "isActiveInRag": (str(doc["_id"]) == str(user_active_id)),
             })
         return {"files": files_list, "total": len(files_list)}
     except Exception as e:
@@ -179,14 +202,19 @@ async def list_uploaded_files(email: Optional[str] = Query(None)):
 
 
 @rag_router.delete("/files/{file_id}")
-async def delete_uploaded_file(file_id: str):
+def delete_uploaded_file(
+    file_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
     Delete an uploaded document from the student's repository and disk.
     """
+    oid = _validate_object_id(file_id)
     try:
-        doc = uploads_collection.find_one({"_id": ObjectId(file_id)})
+        doc = uploads_collection.find_one({"_id": oid})
         if not doc:
             raise HTTPException(status_code=404, detail="File not found in repository.")
+        _assert_file_access(doc, current_user)
 
         file_path = doc.get("filePath")
         if file_path and os.path.exists(file_path):
@@ -195,40 +223,44 @@ async def delete_uploaded_file(file_id: str):
             except Exception as ex:
                 logger.warning(f"Could not remove physical file: {ex}")
 
-        uploads_collection.delete_one({"_id": ObjectId(file_id)})
+        uploads_collection.delete_one({"_id": oid})
 
-        if str(active_rag_state.get("file_id")) == file_id:
-            active_rag_state["file_id"] = None
-            active_rag_state["file_name"] = None
-            active_rag_state["file_path"] = None
-            active_rag_state["chunks"] = []
-            active_rag_state["chunk_metadata"] = []
-            active_rag_state["index"] = None
-            active_rag_state["chunk_count"] = 0
-            active_rag_state["indexed_at"] = None
+        file_id_str = str(oid)
+        with _rag_lock:
+            _file_generations[file_id_str] = _file_generations.get(file_id_str, 0) + 1
+            _rag_index_cache.pop(file_id_str, None)
+            for u_email, active_id in list(_active_file_by_user.items()):
+                if active_id == file_id_str:
+                    del _active_file_by_user[u_email]
 
         return {"status": "success", "message": "File removed from repository."}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to delete file from repository.")
 
 
 @rag_router.get("/rag/active-file")
-async def get_active_rag_document():
+def get_active_rag_document(current_user: Dict[str, Any] = Depends(get_current_user)):
     """
-    Returns metadata about the currently vectorized and loaded RAG document.
+    Returns metadata about the current user's active vectorized RAG document.
     """
-    if not active_rag_state.get("index") or not active_rag_state.get("file_name"):
+    with _rag_lock:
+        active_id = _active_file_by_user.get(current_user["email"])
+        entry = _rag_index_cache.get(active_id) if active_id else None
+
+    if not entry:
         return {"has_active_file": False, "file": None}
 
     return {
         "has_active_file": True,
         "file": {
-            "file_id": active_rag_state["file_id"],
-            "file_name": active_rag_state["file_name"],
-            "chunk_count": active_rag_state["chunk_count"],
-            "indexed_at": active_rag_state["indexed_at"],
-        }
+            "file_id": entry["file_id"],
+            "file_name": entry["file_name"],
+            "chunk_count": entry["chunk_count"],
+            "indexed_at": entry["indexed_at"],
+        },
     }
 
 
@@ -282,14 +314,24 @@ def _extract_text_from_file(file_path: str) -> str:
     return text
 
 
-def _index_file_into_active_rag(file_id: str) -> Dict[str, Any]:
-    """Load an uploaded document from MongoDB/disk, chunk it, and index into FAISS."""
-    doc = uploads_collection.find_one({"_id": ObjectId(file_id)})
+def _index_file_into_rag(file_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
+    """Load an uploaded document from MongoDB/disk, verify access, chunk it, and index into FAISS."""
+    oid = _validate_object_id(file_id)
+    doc = uploads_collection.find_one({"_id": oid})
     if not doc:
         raise HTTPException(
             status_code=404,
             detail="Selected file does not exist in your repository. Please upload it first."
         )
+    _assert_file_access(doc, current_user)
+
+    file_id_str = str(oid)
+    with _rag_lock:
+        start_generation = _file_generations.get(file_id_str, 0)
+        cached = _rag_index_cache.get(file_id_str)
+        if cached is not None:
+            _active_file_by_user[current_user["email"]] = file_id_str
+            return cached
 
     file_path = doc.get("filePath")
     file_name = doc.get("fileName", os.path.basename(file_path or "Document.pdf"))
@@ -318,24 +360,41 @@ def _index_file_into_active_rag(file_id: str) -> Dict[str, Any]:
     faiss_index = faiss.IndexFlatIP(dim)
     faiss_index.add(embeddings)
 
-    active_rag_state["file_id"] = file_id
-    active_rag_state["file_name"] = file_name
-    active_rag_state["file_path"] = file_path
-    active_rag_state["chunks"] = chunks
-    active_rag_state["index"] = faiss_index
-    active_rag_state["chunk_count"] = len(chunks)
-    active_rag_state["indexed_at"] = datetime.datetime.utcnow().strftime("%H:%M:%S")
+    entry = {
+        "file_id": file_id_str,
+        "file_name": file_name,
+        "file_path": file_path,
+        "owner_email": doc.get("email", ""),
+        "chunks": chunks,
+        "index": faiss_index,
+        "chunk_count": len(chunks),
+        "indexed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S UTC"),
+    }
+
+    # Re-verify document was not deleted while embeddings were building
+    still_exists = uploads_collection.find_one({"_id": oid}, {"_id": 1})
+    with _rag_lock:
+        if _file_generations.get(file_id_str, 0) != start_generation or still_exists is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Document was deleted while indexing.",
+            )
+        # Cap in-memory index cache to 20 most recent files
+        if len(_rag_index_cache) >= 20:
+            oldest_key = next(iter(_rag_index_cache))
+            _rag_index_cache.pop(oldest_key, None)
+        _rag_index_cache[file_id_str] = entry
+        _active_file_by_user[current_user["email"]] = file_id_str
 
     logger.info(f"RAG successfully indexed '{file_name}': {len(chunks)} recursive chunks in IndexFlatIP (dim={dim})")
-    return {
-        "file_id": file_id,
-        "file_name": file_name,
-        "chunk_count": len(chunks),
-    }
+    return entry
 
 
 @rag_router.post("/rag/index-file")
-async def index_uploaded_file_for_rag(file_id: str = Form(...)):
+def index_uploaded_file_for_rag(
+    file_id: str = Form(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
     Upgraded RAG Ingestion Pipeline:
     1. Extracts full text across pages.
@@ -344,7 +403,7 @@ async def index_uploaded_file_for_rag(file_id: str = Form(...)):
     4. Indexes into FAISS IndexFlatIP for true Cosine Similarity.
     """
     try:
-        info = _index_file_into_active_rag(file_id)
+        info = _index_file_into_rag(file_id, current_user)
         return {
             "status": "success",
             "message": f"Successfully indexed '{info['file_name']}' into vector space with cosine normalization.",
@@ -360,8 +419,38 @@ async def index_uploaded_file_for_rag(file_id: str = Form(...)):
         raise HTTPException(status_code=500, detail=f"Failed to process document: {str(e)}")
 
 
+def _resolve_user_rag_entry(file_id: Optional[str], current_user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if file_id and file_id.strip():
+        return _index_file_into_rag(file_id.strip(), current_user)
+
+    with _rag_lock:
+        active_id = _active_file_by_user.get(current_user["email"])
+        entry = _rag_index_cache.get(active_id) if active_id else None
+
+    if entry is not None:
+        return entry
+
+    # Reload retained active file ID after LRU cache eviction
+    if active_id:
+        try:
+            return _index_file_into_rag(active_id, current_user)
+        except HTTPException as exc:
+            if exc.status_code in (403, 404):
+                with _rag_lock:
+                    if _active_file_by_user.get(current_user["email"]) == active_id:
+                        del _active_file_by_user[current_user["email"]]
+                return None
+            raise
+
+    return None
+
+
 @rag_router.post("/rag/ask")
-async def query_rag_document(question: str = Form(...)):
+def query_rag_document(
+    question: str = Form(...),
+    file_id: Optional[str] = Form(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
     Upgraded RAG Retrieval & Synthesis Pipeline:
     1. Normalized query embedding.
@@ -369,7 +458,8 @@ async def query_rag_document(question: str = Form(...)):
     3. Hybrid Re-ranking (Dense Semantic + Lexical Keyword match).
     4. Structured academic synthesis with citations.
     """
-    if active_rag_state["index"] is None or not active_rag_state["chunks"]:
+    entry = _resolve_user_rag_entry(file_id, current_user)
+    if not entry or not entry.get("index") or not entry.get("chunks"):
         return {
             "answer": "No uploaded document is currently loaded in RAG. Please choose an uploaded file from the left panel and click 'Load & Vectorize Document' first.",
             "has_context": False,
@@ -382,23 +472,27 @@ async def query_rag_document(question: str = Form(...)):
         return {"answer": "Please provide a question."}
 
     try:
+        chunks = entry["chunks"]
+        faiss_index = entry["index"]
+        file_name = entry["file_name"]
+
         embed_service = EmbeddingService()
         q_vec = embed_service.encode(q_clean)
         q_arr = np.array([q_vec], dtype=np.float32)
         faiss.normalize_L2(q_arr)
 
         # 1. Cosine search for Top-5 passages
-        k_search = min(5, len(active_rag_state["chunks"]))
-        cos_scores, indices = active_rag_state["index"].search(q_arr, k=k_search)
+        k_search = min(5, len(chunks))
+        cos_scores, indices = faiss_index.search(q_arr, k=k_search)
 
         # 2. Hybrid Keyword & Semantic Re-ranking
         q_keywords = [w.lower() for w in re.findall(r'\b[a-zA-Z0-9_-]{3,}\b', q_clean)]
         hybrid_ranked: List[Tuple[float, str]] = []
 
         for idx, sim in zip(indices[0], cos_scores[0]):
-            if idx >= len(active_rag_state["chunks"]):
+            if idx >= len(chunks):
                 continue
-            chunk_text = active_rag_state["chunks"][idx]
+            chunk_text = chunks[idx]
             chunk_lower = chunk_text.lower()
 
             # Exact keyword match ratio
@@ -412,8 +506,6 @@ async def query_rag_document(question: str = Form(...)):
         hybrid_ranked.sort(key=lambda x: x[0], reverse=True)
         retrieved_chunks = [item[1] for item in hybrid_ranked]
         context = "\n\n---\n\n".join(retrieved_chunks)
-
-        file_name = active_rag_state["file_name"]
 
         # 3. Clean Synthesis (Free local Ollama / configured LLM or Extractive Fallback)
         system_prompt = (
@@ -550,30 +642,30 @@ def _build_extractive_rag_quiz(chunks: List[str], num_questions: int, default_to
 
 
 @rag_router.post("/rag/generate-quiz")
-async def generate_rag_quiz(
+def generate_rag_quiz(
     file_id: Optional[str] = Form(None),
     focus_topic: str = Form(""),
     difficulty: str = Form("Standard University Assessment"),
     num_questions: int = Form(5),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
-    Generate an exam quiz grounded in an uploaded syllabus document via FAISS RAG + Groq LLM.
+    Generate an exam quiz grounded in an uploaded syllabus document via FAISS RAG + LLM.
     """
     num_q = max(3, min(10, int(num_questions or 5)))
 
     try:
-        if file_id and file_id.strip():
-            if str(active_rag_state.get("file_id")) != file_id.strip() or active_rag_state.get("index") is None:
-                _index_file_into_active_rag(file_id.strip())
-        elif active_rag_state.get("index") is None or not active_rag_state.get("chunks"):
+        entry = _resolve_user_rag_entry(file_id, current_user)
+        if not entry or not entry.get("index") or not entry.get("chunks"):
             raise HTTPException(
                 status_code=400,
                 detail="No syllabus document provided or loaded. Please upload or select a syllabus file first."
             )
 
-        chunks: List[str] = active_rag_state["chunks"]
-        file_name: str = active_rag_state["file_name"] or "Uploaded Syllabus"
-        active_id: str = active_rag_state["file_id"] or ""
+        chunks: List[str] = entry["chunks"]
+        faiss_index = entry["index"]
+        file_name: str = entry["file_name"] or "Uploaded Syllabus"
+        active_id: str = entry["file_id"] or ""
         topic_clean = focus_topic.strip()
 
         # Retrieve relevant RAG excerpts
@@ -585,7 +677,7 @@ async def generate_rag_quiz(
             faiss.normalize_L2(q_arr)
 
             k_search = min(6, len(chunks))
-            cos_scores, indices = active_rag_state["index"].search(q_arr, k=k_search)
+            cos_scores, indices = faiss_index.search(q_arr, k=k_search)
             q_keywords = [w.lower() for w in re.findall(r'\b[a-zA-Z0-9_-]{3,}\b', topic_clean)]
             ranked: List[Tuple[float, str]] = []
             for idx, sim in zip(indices[0], cos_scores[0]):

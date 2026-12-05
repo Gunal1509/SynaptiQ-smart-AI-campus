@@ -242,23 +242,21 @@ function ExamSprint() {
     }
   }, [calculateScore, questions, selectedAnswers, ragQuizMeta, subject, examMode, ragFocusTopic, customTopic]);
 
-  // Timer countdown during test
+  // Timer countdown during test (only recreates interval when stage changes)
   useEffect(() => {
-    let timer;
-    if (stage === 'testing' && timeLeft > 0) {
-      timer = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            submitExam();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
+    if (stage !== 'testing') return undefined;
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          submitExam();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
     return () => clearInterval(timer);
-  }, [stage, timeLeft, submitExam]);
+  }, [stage, submitExam]);
 
   const handleSyllabusFilePick = (pickedFile) => {
     if (!pickedFile) return;

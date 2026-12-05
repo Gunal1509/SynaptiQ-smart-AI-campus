@@ -2,11 +2,12 @@
 CREATE DATABASE IF NOT EXISTS campus;
 USE campus;
 
--- 1. Users Table (with role and status governance)
+-- 1. Users Table (with role, roll_no, and status governance)
 CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     email VARCHAR(255) NOT NULL UNIQUE,
+    roll_no VARCHAR(100) NULL UNIQUE,
     password VARCHAR(255) NOT NULL,
     role VARCHAR(20) DEFAULT 'student',
     status VARCHAR(20) DEFAULT 'approved',
@@ -36,7 +37,8 @@ CREATE TABLE IF NOT EXISTS login_activity (
     ip_address VARCHAR(100) NULL,
     user_agent TEXT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'success',
-    login_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    login_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_login_email_time (email, login_time)
 );
 
 -- 4. Notifications Table (Direct student alerts & campus broadcasts)
@@ -48,7 +50,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     message TEXT NOT NULL,
     type VARCHAR(50) DEFAULT 'info',
     is_read BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_notif_recipient_created (recipient_email, created_at)
 );
 
 -- 5. Announcements Table
@@ -71,6 +74,45 @@ CREATE TABLE IF NOT EXISTS system_settings (
     setting_value VARCHAR(255) NOT NULL,
     description VARCHAR(255) NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+-- 7. Campus Issues & Helpdesk Tickets Table
+CREATE TABLE IF NOT EXISTS campus_issues (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    student_email VARCHAR(255) NOT NULL,
+    student_name VARCHAR(255),
+    roll_no VARCHAR(100),
+    title VARCHAR(255) NOT NULL,
+    category VARCHAR(100) DEFAULT 'Academic',
+    priority VARCHAR(20) DEFAULT 'medium',
+    description TEXT NOT NULL,
+    status VARCHAR(30) DEFAULT 'open',
+    resolution_note TEXT NULL,
+    resolved_by VARCHAR(255) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_issues_student_status (student_email, status)
+);
+
+-- 8. Student Leave Requests Table
+CREATE TABLE IF NOT EXISTS leave_requests (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    student_email VARCHAR(255) NOT NULL,
+    student_name VARCHAR(255),
+    roll_no VARCHAR(100),
+    department VARCHAR(100),
+    leave_type VARCHAR(50) NOT NULL DEFAULT 'Personal',
+    from_date DATE NOT NULL,
+    to_date DATE NOT NULL,
+    total_days INT DEFAULT 1,
+    reason TEXT NOT NULL,
+    status VARCHAR(30) DEFAULT 'pending',
+    reviewer_email VARCHAR(255) NULL,
+    reviewer_note TEXT NULL,
+    reviewed_at TIMESTAMP NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_leaves_student_status (student_email, status)
 );
 
 -- Seed System Settings

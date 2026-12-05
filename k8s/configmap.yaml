@@ -11,3 +11,8 @@ data:
   MONGODB_DB: "ai_campus"
   NODE_PORT: "5000"
   FASTAPI_PORT: "8000"
+  NODE_INTERNAL_URL: "http://synaptiq-node:5000"
+  LLM_PROVIDER: "ollama"
+  OLLAMA_BASE_URL: "http://synaptiq-ollama:11434"
+  OLLAMA_MODEL: "llama3.2:1b"
+  CORS_ORIGINS: "http://localhost"

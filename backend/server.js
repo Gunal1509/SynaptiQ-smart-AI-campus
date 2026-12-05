@@ -7,11 +7,37 @@ const jwt = require('jsonwebtoken');
 const { MongoClient, ObjectId } = require('mongodb');
 
 const app = express();
-const SECRET_KEY = process.env.JWT_SECRET || "synaptiqsecret2026";
+const SECRET_KEY = process.env.JWT_SECRET;
+if (!SECRET_KEY) {
+    console.error('FATAL: JWT_SECRET environment variable is required.');
+    process.exit(1);
+}
+const MYSQL_PASSWORD = process.env.MYSQL_PASSWORD;
+if (MYSQL_PASSWORD === undefined || MYSQL_PASSWORD === '') {
+    console.error('FATAL: MYSQL_PASSWORD environment variable is required.');
+    process.exit(1);
+}
+const PRIMARY_ADMIN_EMAIL = process.env.PRIMARY_ADMIN_EMAIL || 'sivagunal15@gmail.com';
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost')
+    .split(',')
+    .map(o => o.trim())
+    .filter(Boolean);
 
-app.use(cors({
-    origin: '*',
-    allowedHeaders: ['Content-Type', 'Authorization']
+app.use(cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin || ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes('*')) {
+        return callback(null, { origin: true, allowedHeaders: ['Content-Type', 'Authorization'] });
+    }
+    try {
+        const originHost = new URL(origin).host;
+        const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+        if (originHost && reqHost && originHost === reqHost) {
+            return callback(null, { origin: true, allowedHeaders: ['Content-Type', 'Authorization'] });
+        }
+    } catch (_) {
+        // Invalid origin URL; fall through to deny
+    }
+    return callback(new Error('Not allowed by CORS'));
 }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -19,9 +45,9 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // MySQL Connection Pool for high performance and auto-reconnect
 const pool = mysql.createPool({
     host: process.env.MYSQL_HOST || 'localhost',
-    port: process.env.MYSQL_PORT ? parseInt(process.env.MYSQL_PORT) : 3306,
+    port: process.env.MYSQL_PORT ? parseInt(process.env.MYSQL_PORT, 10) : 3306,
     user: process.env.MYSQL_USER || 'root',
-    password: process.env.MYSQL_PASSWORD || 'Gunal@15',
+    password: MYSQL_PASSWORD,
     database: process.env.MYSQL_DATABASE || 'campus',
     waitForConnections: true,
     connectionLimit: 15,
@@ -30,6 +56,67 @@ const pool = mysql.createPool({
 
 const promiseDb = pool.promise();
 
+// Ensure new portal tables & roll_no column exist on existing MySQL instances
+const ensurePortalSchema = async () => {
+    try {
+        const [cols] = await promiseDb.query("SHOW COLUMNS FROM users LIKE 'roll_no'");
+        if (!cols || cols.length === 0) {
+            await promiseDb.query("ALTER TABLE users ADD COLUMN roll_no VARCHAR(100) NULL UNIQUE AFTER email");
+            console.log('Added roll_no column to users table');
+        }
+        const [photoCol] = await promiseDb.query("SHOW COLUMNS FROM student_profiles LIKE 'profile_photo'");
+        if (photoCol && photoCol[0] && String(photoCol[0].Type).toLowerCase() !== 'longtext') {
+            await promiseDb.query("ALTER TABLE student_profiles MODIFY COLUMN profile_photo LONGTEXT NULL");
+            console.log('Upgraded student_profiles.profile_photo column to LONGTEXT');
+        }
+        const [phoneCol] = await promiseDb.query("SHOW COLUMNS FROM student_profiles LIKE 'phone'");
+        if (phoneCol && phoneCol[0] && String(phoneCol[0].Type).toLowerCase() === 'varchar(20)') {
+            await promiseDb.query("ALTER TABLE student_profiles MODIFY COLUMN phone VARCHAR(50) NULL");
+        }
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS campus_issues (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                student_email VARCHAR(255) NOT NULL,
+                student_name VARCHAR(255),
+                roll_no VARCHAR(100),
+                title VARCHAR(255) NOT NULL,
+                category VARCHAR(100) DEFAULT 'Academic',
+                priority VARCHAR(20) DEFAULT 'medium',
+                description TEXT NOT NULL,
+                status VARCHAR(30) DEFAULT 'open',
+                resolution_note TEXT NULL,
+                resolved_by VARCHAR(255) NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_issues_student_status (student_email, status)
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS leave_requests (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                student_email VARCHAR(255) NOT NULL,
+                student_name VARCHAR(255),
+                roll_no VARCHAR(100),
+                department VARCHAR(100),
+                leave_type VARCHAR(50) NOT NULL DEFAULT 'Personal',
+                from_date DATE NOT NULL,
+                to_date DATE NOT NULL,
+                total_days INT DEFAULT 1,
+                reason TEXT NOT NULL,
+                status VARCHAR(30) DEFAULT 'pending',
+                reviewer_email VARCHAR(255) NULL,
+                reviewer_note TEXT NULL,
+                reviewed_at TIMESTAMP NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_leaves_student_status (student_email, status)
+            )
+        `);
+    } catch (schemaErr) {
+        console.warn('Portal schema migration warning:', schemaErr.message);
+    }
+};
+
 // Check MySQL connection
 pool.getConnection((err, conn) => {
     if (err) {
@@ -37,6 +124,7 @@ pool.getConnection((err, conn) => {
     } else {
         console.log('Connected to MySQL database via connection pool');
         conn.release();
+        ensurePortalSchema();
     }
 });
 
@@ -106,27 +194,27 @@ const authenticateToken = (req, res, next) => {
         
         // Fresh verification of status & role from DB
         try {
-            const [users] = await promiseDb.query('SELECT id, name, email, role, status FROM users WHERE id = ?', [decoded.id]);
+            const [users] = await promiseDb.query('SELECT id, name, email, roll_no, role, status FROM users WHERE id = ?', [decoded.id]);
             if (!users || users.length === 0) {
                 return res.status(401).json({ message: 'User account not found.' });
             }
             const user = users[0];
-            if (user.status === 'suspended') {
-                return res.status(403).json({ message: 'Your account has been suspended by the administrator.' });
+            if (user.status !== 'approved') {
+                return res.status(403).json({ message: `Account is not active (status: ${user.status}).` });
             }
             req.user = user;
             next();
         } catch (dbErr) {
-            req.user = decoded;
-            next();
+            console.error('Auth DB verification failed:', dbErr.message);
+            return res.status(503).json({ message: 'Authentication verification temporarily unavailable.' });
         }
     });
 };
 
-// Require Administrator Role
+// Require College Management or Administrator Role
 const requireAdmin = (req, res, next) => {
-    if (!req.user || req.user.role !== 'admin') {
-        return res.status(403).json({ message: 'Access forbidden. Administrator privileges required.' });
+    if (!req.user || !['admin', 'college'].includes(req.user.role)) {
+        return res.status(403).json({ message: 'Access forbidden. College Management or Administrator privileges required.' });
     }
     next();
 };
@@ -166,9 +254,11 @@ app.get('/verify-token', authenticateToken, (req, res) => {
 
 // Register / Signup
 app.post('/signup', async (req, res) => {
-    const { name, email, password } = req.body;
+    const { name, email, password, roll_no } = req.body;
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanRoll = (roll_no || '').trim().toUpperCase() || null;
 
-    if (!name || !email || !password) {
+    if (!name || !cleanEmail || !password) {
         return res.status(400).json({ message: 'Name, email, and password are required.' });
     }
 
@@ -179,35 +269,53 @@ app.post('/signup', async (req, res) => {
             return res.status(403).json({ message: 'Student registration is currently closed by the administrator.' });
         }
 
-        // Check if user already exists
-        const [existing] = await promiseDb.query('SELECT id FROM users WHERE email = ?', [email]);
+        // Check if email already exists
+        const [existing] = await promiseDb.query('SELECT id FROM users WHERE email = ?', [cleanEmail]);
         if (existing && existing.length > 0) {
             return res.status(409).json({ message: 'An account with this email address already exists.' });
         }
 
+        // Check roll number uniqueness if supplied
+        if (cleanRoll) {
+            const [existingRoll] = await promiseDb.query(
+                'SELECT id FROM users WHERE LOWER(roll_no) = LOWER(?)',
+                [cleanRoll]
+            );
+            if (existingRoll && existingRoll.length > 0) {
+                return res.status(409).json({ message: 'An account with this roll number already exists.' });
+            }
+        }
+
         const securepass = await bcrypt.hash(password, 10);
-        
+
         // Check if admin approval is required
         const requireApproval = await getSystemSetting('require_admin_approval', 'false');
         const status = (requireApproval === 'true') ? 'pending' : 'approved';
         const role = 'student';
 
         const [result] = await promiseDb.query(
-            'INSERT INTO users (name, email, password, role, status) VALUES (?, ?, ?, ?, ?)',
-            [name, email, securepass, role, status]
+            'INSERT INTO users (name, email, roll_no, password, role, status) VALUES (?, ?, ?, ?, ?, ?)',
+            [name.trim(), cleanEmail, cleanRoll, securepass, role, status]
         );
+
+        if (cleanRoll) {
+            await promiseDb.query(
+                'INSERT IGNORE INTO student_profiles (email, student_name, reg_no) VALUES (?, ?, ?)',
+                [cleanEmail, name.trim(), cleanRoll]
+            );
+        }
 
         if (status === 'pending') {
             return res.status(201).json({
                 message: 'Account registered successfully! Your account is pending administrator approval before you can log in.',
                 requiresApproval: true,
-                user: { id: result.insertId, name, email, role, status }
+                user: { id: result.insertId, name: name.trim(), email: cleanEmail, roll_no: cleanRoll, role, status }
             });
         }
 
         // Auto-approved: issue JWT token
         const token = jwt.sign(
-            { id: result.insertId, email, name, role, status },
+            { id: result.insertId, email: cleanEmail, roll_no: cleanRoll, name: name.trim(), role, status },
             SECRET_KEY,
             { expiresIn: "24h" }
         );
@@ -215,7 +323,7 @@ app.post('/signup', async (req, res) => {
         return res.status(201).json({
             message: 'User registered successfully',
             token,
-            user: { id: result.insertId, name, email, role, status }
+            user: { id: result.insertId, name: name.trim(), email: cleanEmail, roll_no: cleanRoll, role, status }
         });
 
     } catch (err) {
@@ -224,34 +332,52 @@ app.post('/signup', async (req, res) => {
     }
 });
 
-// Login
+// Login (supports Email OR Roll Number + Password, plus Student / College portal separation)
 app.post('/login', async (req, res) => {
-    const { email, password } = req.body;
+    const { identifier, email, roll_no, password, portalType = 'student' } = req.body;
+    const loginId = (identifier || email || roll_no || '').trim();
 
-    if (!email || !password) {
-        return res.status(400).json({ message: 'Please provide both email and password.' });
+    if (!loginId || !password) {
+        return res.status(400).json({ message: 'Please provide your email or roll number along with your password.' });
     }
 
     try {
-        const [result] = await promiseDb.query('SELECT * FROM users WHERE email = ?', [email]);
+        const [result] = await promiseDb.query(
+            `SELECT u.*, p.reg_no
+             FROM users u
+             LEFT JOIN student_profiles p ON u.email = p.email
+             WHERE LOWER(u.email) = LOWER(?)
+                OR LOWER(COALESCE(u.roll_no, '')) = LOWER(?)
+                OR LOWER(COALESCE(p.reg_no, '')) = LOWER(?)
+             LIMIT 1`,
+            [loginId, loginId, loginId]
+        );
 
         if (!result || result.length === 0) {
-            await recordLoginActivity(email, 'user_not_found', null, req);
-            return res.status(401).json({ message: 'No account found with this email address.' });
+            await recordLoginActivity(loginId, 'user_not_found', null, req);
+            return res.status(401).json({ message: 'No account found with this email or roll number.' });
         }
 
         const user = result[0];
         const isPasswordValid = await bcrypt.compare(password, user.password);
 
         if (!isPasswordValid) {
-            await recordLoginActivity(email, 'failed_password', user.id, req);
+            await recordLoginActivity(user.email, 'failed_password', user.id, req);
             return res.status(401).json({ message: 'Incorrect password. Please try again.' });
+        }
+
+        // Enforce College Management Portal access check when logging into the College portal
+        if (portalType === 'college' && !['admin', 'college'].includes(user.role)) {
+            await recordLoginActivity(user.email, 'college_portal_denied', user.id, req);
+            return res.status(403).json({
+                message: 'Access restricted to authorized College Management or Administrator accounts.'
+            });
         }
 
         // Check Maintenance Mode
         const maintenanceMode = await getSystemSetting('maintenance_mode', 'false');
-        if (maintenanceMode === 'true' && user.role !== 'admin') {
-            await recordLoginActivity(email, 'maintenance_blocked', user.id, req);
+        if (maintenanceMode === 'true' && !['admin', 'college'].includes(user.role)) {
+            await recordLoginActivity(user.email, 'maintenance_blocked', user.id, req);
             return res.status(503).json({
                 message: 'The Campus Portal is currently undergoing scheduled system maintenance. Please check back shortly.'
             });
@@ -259,32 +385,40 @@ app.post('/login', async (req, res) => {
 
         // Check Account Approval Status
         if (user.status === 'pending') {
-            await recordLoginActivity(email, 'pending_approval', user.id, req);
+            await recordLoginActivity(user.email, 'pending_approval', user.id, req);
             return res.status(403).json({
                 message: 'Your account is pending administrator approval. Please wait for an administrator to activate your access.'
             });
         }
 
         if (user.status === 'suspended') {
-            await recordLoginActivity(email, 'suspended', user.id, req);
+            await recordLoginActivity(user.email, 'suspended', user.id, req);
             return res.status(403).json({
                 message: 'Your account has been suspended by the campus administrator.'
             });
         }
 
         if (user.status === 'rejected') {
-            await recordLoginActivity(email, 'rejected', user.id, req);
+            await recordLoginActivity(user.email, 'rejected', user.id, req);
             return res.status(403).json({
                 message: 'Your registration request was declined by the administrator.'
             });
         }
 
         // Successful Login
+        const resolvedRollNo = user.roll_no || user.reg_no || '';
         await promiseDb.query('UPDATE users SET last_login = NOW() WHERE id = ?', [user.id]);
-        await recordLoginActivity(email, 'success', user.id, req);
+        await recordLoginActivity(user.email, 'success', user.id, req);
 
         const token = jwt.sign(
-            { id: user.id, email: user.email, name: user.name, role: user.role || 'student', status: user.status },
+            {
+                id: user.id,
+                email: user.email,
+                roll_no: resolvedRollNo,
+                name: user.name,
+                role: user.role || 'student',
+                status: user.status
+            },
             SECRET_KEY,
             { expiresIn: "24h" }
         );
@@ -295,6 +429,7 @@ app.post('/login', async (req, res) => {
             user: {
                 id: user.id,
                 email: user.email,
+                roll_no: resolvedRollNo,
                 name: user.name,
                 role: user.role || 'student',
                 status: user.status
@@ -324,8 +459,14 @@ app.post('/profile', authenticateToken, async (req, res) => {
 
     const email = req.user.email || req.body.email;
 
+    if (profile_photo && typeof profile_photo === 'string' && profile_photo.length > 5 * 1024 * 1024) {
+        return res.status(413).json({ message: 'Avatar image payload is too large. Please select a smaller photo.' });
+    }
+
     try {
         const [rows] = await promiseDb.query('SELECT id FROM student_profiles WHERE email = ?', [email]);
+
+        const cleanRoll = (reg_no || '').trim().toUpperCase() || null;
 
         if (rows && rows.length > 0) {
             const updateQuery = `
@@ -333,26 +474,35 @@ app.post('/profile', authenticateToken, async (req, res) => {
                 SET student_name = ?, reg_no = ?, department = ?, year = ?, phone = ?, profile_photo = COALESCE(NULLIF(?, ''), profile_photo)
                 WHERE email = ?
             `;
-            await promiseDb.query(updateQuery, [student_name, reg_no, department, year, phone, profile_photo, email]);
-            return res.json({ message: 'Profile updated successfully' });
+            await promiseDb.query(updateQuery, [student_name, cleanRoll || reg_no, department, year, phone, profile_photo, email]);
         } else {
             const insertQuery = `
                 INSERT INTO student_profiles
                 (email, student_name, reg_no, department, year, phone, profile_photo)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             `;
-            await promiseDb.query(insertQuery, [email, student_name, reg_no, department, year, phone, profile_photo || '']);
-            return res.json({ message: 'Profile created successfully' });
+            await promiseDb.query(insertQuery, [email, student_name, cleanRoll || reg_no, department, year, phone, profile_photo || '']);
         }
+
+        if (cleanRoll) {
+            await promiseDb.query(
+                'UPDATE users SET roll_no = ? WHERE email = ?',
+                [cleanRoll, email]
+            ).catch(() => {});
+        }
+        return res.json({ message: rows && rows.length > 0 ? 'Profile updated successfully' : 'Profile created successfully' });
     } catch (err) {
         console.error('Profile error:', err);
         return res.status(500).json({ message: 'Error saving profile' });
     }
 });
 
-// Fetch Student Profile (Protected)
+// Fetch Student Profile (Protected with ownership check)
 app.get('/profile/:email', authenticateToken, async (req, res) => {
     const email = req.params.email;
+    if (email !== req.user.email && req.user.role !== 'admin') {
+        return res.status(403).json({ message: 'Forbidden: cannot access another student profile.' });
+    }
 
     try {
         const [result] = await promiseDb.query('SELECT * FROM student_profiles WHERE email = ?', [email]);
@@ -393,23 +543,30 @@ app.get('/notifications', authenticateToken, async (req, res) => {
     }
 });
 
-// Mark single notification as read
+// Mark single notification as read (only direct notifications owned by current user)
 app.put('/notifications/:id/read', authenticateToken, async (req, res) => {
     const { id } = req.params;
+    const notifId = parseInt(id, 10);
+    if (!Number.isInteger(notifId) || notifId <= 0) {
+        return res.status(400).json({ message: 'Invalid notification ID.' });
+    }
     try {
-        await promiseDb.query('UPDATE notifications SET is_read = TRUE WHERE id = ?', [id]);
+        await promiseDb.query(
+            'UPDATE notifications SET is_read = TRUE WHERE id = ? AND recipient_email = ?',
+            [notifId, req.user.email]
+        );
         res.json({ message: 'Notification marked as read' });
     } catch (e) {
         res.status(500).json({ message: 'Error updating notification' });
     }
 });
 
-// Mark all notifications as read for current user
+// Mark all direct notifications as read for current user
 app.put('/notifications/read-all', authenticateToken, async (req, res) => {
     const email = req.user.email;
     try {
         await promiseDb.query(
-            "UPDATE notifications SET is_read = TRUE WHERE recipient_email = ? OR recipient_email = 'ALL'",
+            'UPDATE notifications SET is_read = TRUE WHERE recipient_email = ?',
             [email]
         );
         res.json({ message: 'All notifications marked as read' });
@@ -467,9 +624,21 @@ app.get('/admin/stats', authenticateToken, requireAdmin, async (req, res) => {
             WHERE login_time >= CURDATE()
         `);
 
-        // Total announcements & notifications
+        // Total announcements, notifications, issues & leave requests
         const [announcementCount] = await promiseDb.query('SELECT COUNT(*) as count FROM announcements');
         const [notificationCount] = await promiseDb.query('SELECT COUNT(*) as count FROM notifications');
+        const [issueStats] = await promiseDb.query(`
+            SELECT
+                COUNT(*) as total_issues,
+                SUM(CASE WHEN status IN ('open', 'in_progress') THEN 1 ELSE 0 END) as open_issues
+            FROM campus_issues
+        `);
+        const [leaveStats] = await promiseDb.query(`
+            SELECT
+                COUNT(*) as total_leaves,
+                SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_leaves
+            FROM leave_requests
+        `);
 
         // MongoDB stats (Uploads & Assessment Results)
         let mongoUploadCount = 0;
@@ -492,6 +661,10 @@ app.get('/admin/stats', authenticateToken, requireAdmin, async (req, res) => {
             counts: {
                 announcements: announcementCount[0]?.count || 0,
                 notifications: notificationCount[0]?.count || 0,
+                total_issues: issueStats[0]?.total_issues || 0,
+                open_issues: issueStats[0]?.open_issues || 0,
+                total_leaves: leaveStats[0]?.total_leaves || 0,
+                pending_leaves: leaveStats[0]?.pending_leaves || 0,
                 uploads: mongoUploadCount,
                 assessments: mongoAssessmentCount,
                 recommendation_interactions: mongoInteractionCount
@@ -510,7 +683,7 @@ app.get('/admin/users', authenticateToken, requireAdmin, async (req, res) => {
     try {
         let sql = `
             SELECT 
-                u.id, u.name, u.email, u.role, u.status, u.created_at, u.last_login,
+                u.id, u.name, u.email, u.roll_no, u.role, u.status, u.created_at, u.last_login,
                 p.student_name, p.reg_no, p.department, p.year, p.phone, p.profile_photo
             FROM users u
             LEFT JOIN student_profiles p ON u.email = p.email
@@ -560,7 +733,7 @@ app.put('/admin/users/:id/status', authenticateToken, requireAdmin, async (req, 
         if (!targetUser || targetUser.length === 0) {
             return res.status(404).json({ message: 'User not found' });
         }
-        if (targetUser[0].email === 'sivagunal15@gmail.com') {
+        if (targetUser[0].email === PRIMARY_ADMIN_EMAIL) {
             return res.status(403).json({ message: 'The primary system administrator status cannot be altered.' });
         }
 
@@ -572,13 +745,13 @@ app.put('/admin/users/:id/status', authenticateToken, requireAdmin, async (req, 
     }
 });
 
-// 4. Update User Role (Admin / Student)
+// 4. Update User Role (Admin / College Management / Student)
 app.put('/admin/users/:id/role', authenticateToken, requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { role } = req.body;
 
-    if (!['admin', 'student'].includes(role)) {
-        return res.status(400).json({ message: 'Role must be either "admin" or "student".' });
+    if (!['admin', 'college', 'student'].includes(role)) {
+        return res.status(400).json({ message: 'Role must be "admin", "college", or "student".' });
     }
 
     try {
@@ -587,7 +760,7 @@ app.put('/admin/users/:id/role', authenticateToken, requireAdmin, async (req, re
         if (!targetUser || targetUser.length === 0) {
             return res.status(404).json({ message: 'User not found' });
         }
-        if (targetUser[0].email === 'sivagunal15@gmail.com' && role !== 'admin') {
+        if (targetUser[0].email === PRIMARY_ADMIN_EMAIL && role !== 'admin') {
             return res.status(403).json({ message: 'Cannot demote primary administrator.' });
         }
 
@@ -608,7 +781,7 @@ app.delete('/admin/users/:id', authenticateToken, requireAdmin, async (req, res)
         if (!targetUser || targetUser.length === 0) {
             return res.status(404).json({ message: 'User not found' });
         }
-        if (targetUser[0].email === 'sivagunal15@gmail.com') {
+        if (targetUser[0].email === PRIMARY_ADMIN_EMAIL) {
             return res.status(403).json({ message: 'Cannot delete the primary administrator account.' });
         }
         if (targetUser[0].email === req.user.email) {
@@ -645,8 +818,9 @@ app.get('/admin/login-activity', authenticateToken, requireAdmin, async (req, re
             params.push(q, q);
         }
 
+        const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
         sql += ' ORDER BY login_time DESC LIMIT ?';
-        params.push(parseInt(limit));
+        params.push(parsedLimit);
 
         const [logs] = await promiseDb.query(sql, params);
         res.json(logs);
@@ -846,6 +1020,288 @@ app.put('/admin/settings', authenticateToken, requireAdmin, async (req, res) => 
 });
 
 const PORT = process.env.PORT || 5000;
+
+// ==========================================
+// STUDENT LEAVE REQUEST PORTAL & COLLEGE APPROVAL
+// ==========================================
+
+app.get('/leaves', authenticateToken, async (req, res) => {
+    try {
+        const [rows] = await promiseDb.query(
+            'SELECT * FROM leave_requests WHERE student_email = ? ORDER BY created_at DESC',
+            [req.user.email]
+        );
+        res.json(rows);
+    } catch (e) {
+        console.error('Error fetching student leave requests:', e);
+        res.status(500).json({ message: 'Error loading leave requests' });
+    }
+});
+
+app.post('/leaves', authenticateToken, async (req, res) => {
+    const { leave_type = 'Personal', from_date, to_date, reason } = req.body;
+    if (!from_date || !to_date || !reason || !reason.trim()) {
+        return res.status(400).json({ message: 'Leave dates and reason are required.' });
+    }
+
+    const start = new Date(from_date);
+    const end = new Date(to_date);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+        return res.status(400).json({ message: 'End date must be on or after the start date.' });
+    }
+    const totalDays = Math.max(1, Math.round((end - start) / (1000 * 60 * 60 * 24)) + 1);
+
+    try {
+        const [profiles] = await promiseDb.query(
+            'SELECT student_name, reg_no, department FROM student_profiles WHERE email = ?',
+            [req.user.email]
+        );
+        const prof = profiles && profiles[0] ? profiles[0] : {};
+        const studentName = prof.student_name || req.user.name || req.user.email.split('@')[0];
+        const rollNo = req.user.roll_no || prof.reg_no || '';
+        const department = prof.department || '';
+
+        const [result] = await promiseDb.query(
+            `INSERT INTO leave_requests
+             (student_email, student_name, roll_no, department, leave_type, from_date, to_date, total_days, reason, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+            [req.user.email, studentName, rollNo, department, leave_type, from_date, to_date, totalDays, reason.trim()]
+        );
+
+        res.status(201).json({
+            message: 'Leave request submitted to College Management.',
+            id: result.insertId
+        });
+    } catch (e) {
+        console.error('Error creating leave request:', e);
+        res.status(500).json({ message: 'Error submitting leave request' });
+    }
+});
+
+app.delete('/leaves/:id', authenticateToken, async (req, res) => {
+    const leaveId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(leaveId) || leaveId <= 0) {
+        return res.status(400).json({ message: 'Invalid leave request ID.' });
+    }
+    try {
+        const [rows] = await promiseDb.query(
+            'SELECT id, student_email, status FROM leave_requests WHERE id = ?',
+            [leaveId]
+        );
+        if (!rows || rows.length === 0) {
+            return res.status(404).json({ message: 'Leave request not found.' });
+        }
+        if (rows[0].student_email !== req.user.email && !['admin', 'college'].includes(req.user.role)) {
+            return res.status(403).json({ message: 'Forbidden: cannot cancel another student leave request.' });
+        }
+        if (rows[0].status !== 'pending' && !['admin', 'college'].includes(req.user.role)) {
+            return res.status(400).json({ message: 'Only pending leave requests can be cancelled.' });
+        }
+        await promiseDb.query('DELETE FROM leave_requests WHERE id = ?', [leaveId]);
+        res.json({ message: 'Leave request cancelled.' });
+    } catch (e) {
+        res.status(500).json({ message: 'Error cancelling leave request' });
+    }
+});
+
+app.get('/admin/leaves', authenticateToken, requireAdmin, async (req, res) => {
+    const { status, search } = req.query;
+    try {
+        let sql = 'SELECT * FROM leave_requests WHERE 1=1';
+        const params = [];
+        if (status && status !== 'all') {
+            sql += ' AND status = ?';
+            params.push(status);
+        }
+        if (search && search.trim()) {
+            const q = `%${search.trim()}%`;
+            sql += ' AND (student_name LIKE ? OR student_email LIKE ? OR roll_no LIKE ? OR reason LIKE ?)';
+            params.push(q, q, q, q);
+        }
+        sql += ' ORDER BY created_at DESC LIMIT 200';
+        const [rows] = await promiseDb.query(sql, params);
+        res.json(rows);
+    } catch (e) {
+        console.error('Error loading admin leaves:', e);
+        res.status(500).json({ message: 'Error loading leave requests' });
+    }
+});
+
+app.put('/admin/leaves/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const leaveId = parseInt(req.params.id, 10);
+    const { status, reviewer_note = '' } = req.body;
+    if (!Number.isInteger(leaveId) || leaveId <= 0) {
+        return res.status(400).json({ message: 'Invalid leave request ID.' });
+    }
+    if (!['approved', 'rejected', 'pending'].includes(status)) {
+        return res.status(400).json({ message: 'Status must be approved, rejected, or pending.' });
+    }
+
+    try {
+        const [rows] = await promiseDb.query('SELECT * FROM leave_requests WHERE id = ?', [leaveId]);
+        if (!rows || rows.length === 0) {
+            return res.status(404).json({ message: 'Leave request not found.' });
+        }
+        const leave = rows[0];
+
+        await promiseDb.query(
+            `UPDATE leave_requests
+             SET status = ?, reviewer_email = ?, reviewer_note = ?, reviewed_at = NOW()
+             WHERE id = ?`,
+            [status, req.user.email, reviewer_note.trim(), leaveId]
+        );
+
+        await promiseDb.query(
+            `INSERT INTO notifications (sender_email, recipient_email, title, message, type)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+                req.user.email,
+                leave.student_email,
+                `Leave Request ${status.toUpperCase()}`,
+                `Your ${leave.leave_type} leave (${String(leave.from_date).slice(0, 10)} to ${String(leave.to_date).slice(0, 10)}) was ${status}.${reviewer_note.trim() ? ' Note: ' + reviewer_note.trim() : ''}`,
+                status === 'approved' ? 'info' : 'warning'
+            ]
+        );
+
+        res.json({ message: `Leave request marked as ${status}.` });
+    } catch (e) {
+        console.error('Error reviewing leave request:', e);
+        res.status(500).json({ message: 'Error updating leave request' });
+    }
+});
+
+// ==========================================
+// CAMPUS ISSUES & HELPDESK PORTAL
+// ==========================================
+
+app.get('/issues', authenticateToken, async (req, res) => {
+    try {
+        const [rows] = await promiseDb.query(
+            'SELECT * FROM campus_issues WHERE student_email = ? ORDER BY created_at DESC',
+            [req.user.email]
+        );
+        res.json(rows);
+    } catch (e) {
+        res.status(500).json({ message: 'Error loading issues' });
+    }
+});
+
+app.post('/issues', authenticateToken, async (req, res) => {
+    const { title, category = 'Academic', priority = 'medium', description } = req.body;
+    if (!title || !title.trim() || !description || !description.trim()) {
+        return res.status(400).json({ message: 'Issue title and description are required.' });
+    }
+
+    try {
+        const [profiles] = await promiseDb.query(
+            'SELECT student_name, reg_no FROM student_profiles WHERE email = ?',
+            [req.user.email]
+        );
+        const prof = profiles && profiles[0] ? profiles[0] : {};
+        const studentName = prof.student_name || req.user.name || req.user.email.split('@')[0];
+        const rollNo = req.user.roll_no || prof.reg_no || '';
+
+        const [result] = await promiseDb.query(
+            `INSERT INTO campus_issues
+             (student_email, student_name, roll_no, title, category, priority, description, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'open')`,
+            [req.user.email, studentName, rollNo, title.trim(), category, priority, description.trim()]
+        );
+
+        res.status(201).json({
+            message: 'Issue reported to College Management.',
+            id: result.insertId
+        });
+    } catch (e) {
+        console.error('Error submitting issue:', e);
+        res.status(500).json({ message: 'Error submitting issue' });
+    }
+});
+
+app.get('/admin/issues', authenticateToken, requireAdmin, async (req, res) => {
+    const { status, priority, search } = req.query;
+    try {
+        let sql = 'SELECT * FROM campus_issues WHERE 1=1';
+        const params = [];
+        if (status && status !== 'all') {
+            sql += ' AND status = ?';
+            params.push(status);
+        }
+        if (priority && priority !== 'all') {
+            sql += ' AND priority = ?';
+            params.push(priority);
+        }
+        if (search && search.trim()) {
+            const q = `%${search.trim()}%`;
+            sql += ' AND (title LIKE ? OR description LIKE ? OR student_name LIKE ? OR student_email LIKE ? OR roll_no LIKE ?)';
+            params.push(q, q, q, q, q);
+        }
+        sql += ' ORDER BY created_at DESC LIMIT 200';
+        const [rows] = await promiseDb.query(sql, params);
+        res.json(rows);
+    } catch (e) {
+        res.status(500).json({ message: 'Error loading campus issues' });
+    }
+});
+
+app.put('/admin/issues/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const issueId = parseInt(req.params.id, 10);
+    const { status, priority, resolution_note = '' } = req.body;
+    if (!Number.isInteger(issueId) || issueId <= 0) {
+        return res.status(400).json({ message: 'Invalid issue ID.' });
+    }
+    if (status && !['open', 'in_progress', 'resolved', 'closed'].includes(status)) {
+        return res.status(400).json({ message: 'Invalid issue status.' });
+    }
+
+    try {
+        const [rows] = await promiseDb.query('SELECT * FROM campus_issues WHERE id = ?', [issueId]);
+        if (!rows || rows.length === 0) {
+            return res.status(404).json({ message: 'Issue not found.' });
+        }
+        const issue = rows[0];
+        const nextStatus = status || issue.status;
+        const nextPriority = priority || issue.priority;
+
+        await promiseDb.query(
+            `UPDATE campus_issues
+             SET status = ?, priority = ?, resolution_note = ?, resolved_by = ?
+             WHERE id = ?`,
+            [nextStatus, nextPriority, resolution_note.trim(), req.user.email, issueId]
+        );
+
+        await promiseDb.query(
+            `INSERT INTO notifications (sender_email, recipient_email, title, message, type)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+                req.user.email,
+                issue.student_email,
+                `Issue Update: ${issue.title}`,
+                `Your reported issue status is now "${nextStatus}".${resolution_note.trim() ? ' College Note: ' + resolution_note.trim() : ''}`,
+                nextStatus === 'resolved' ? 'info' : 'warning'
+            ]
+        );
+
+        res.json({ message: `Issue updated to ${nextStatus}.` });
+    } catch (e) {
+        console.error('Error updating issue:', e);
+        res.status(500).json({ message: 'Error updating issue' });
+    }
+});
+
+app.delete('/admin/issues/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const issueId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(issueId) || issueId <= 0) {
+        return res.status(400).json({ message: 'Invalid issue ID.' });
+    }
+    try {
+        await promiseDb.query('DELETE FROM campus_issues WHERE id = ?', [issueId]);
+        res.json({ message: 'Issue deleted.' });
+    } catch (e) {
+        res.status(500).json({ message: 'Error deleting issue' });
+    }
+});
+
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
 });

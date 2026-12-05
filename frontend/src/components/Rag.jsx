@@ -26,41 +26,45 @@ function Rag() {
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
 
   // 1. Fetch uploaded files and active document on mount
-  const fetchRepositoryAndActive = async () => {
-    setLoadingFiles(true);
-    try {
-      // Fetch student's uploaded repository files
-      const filesRes = await pythonApi.get('/files', { params: { email } });
-      const files = filesRes.data?.files || [];
-      setRepositoryFiles(files);
-
-      // Check if a file was pre-selected from Uploads page
-      const preSelectedId = localStorage.getItem('selected_rag_file_id');
-      if (preSelectedId && files.some((f) => f.id === preSelectedId)) {
-        setSelectedFileId(preSelectedId);
-        localStorage.removeItem('selected_rag_file_id');
-      } else if (files.length > 0 && !selectedFileId) {
-        setSelectedFileId(files[0].id);
-      }
-
-      // Check if there is already an active file loaded on backend
-      const activeRes = await pythonApi.get('/rag/active-file');
-      if (activeRes.data?.has_active_file) {
-        setActiveFile(activeRes.data.file);
-      }
-    } catch (err) {
-      console.error('Error loading repository for RAG:', err);
-      setStatusMessage({
-        type: 'danger',
-        text: 'Could not connect to RAG service. Ensure Python FastAPI server on port 8000 is running.',
-      });
-    } finally {
-      setLoadingFiles(false);
-    }
-  };
-
   useEffect(() => {
-    fetchRepositoryAndActive();
+    let cancelled = false;
+    Promise.allSettled([
+      pythonApi.get('/files', { params: { email } }),
+      pythonApi.get('/rag/active-file'),
+    ])
+      .then(([filesResult, activeResult]) => {
+        if (cancelled) return;
+
+        if (filesResult.status === 'fulfilled') {
+          const files = filesResult.value.data?.files || [];
+          setRepositoryFiles(files);
+
+          const preSelectedId = localStorage.getItem('selected_rag_file_id');
+          if (preSelectedId && files.some((f) => f.id === preSelectedId)) {
+            setSelectedFileId(preSelectedId);
+            localStorage.removeItem('selected_rag_file_id');
+          } else if (files.length > 0) {
+            setSelectedFileId((prev) => prev || files[0].id);
+          }
+        } else {
+          console.error('Error loading repository for RAG:', filesResult.reason);
+          setStatusMessage({
+            type: 'danger',
+            text: 'Could not connect to RAG service. Ensure Python FastAPI server on port 8000 is running.',
+          });
+        }
+
+        if (activeResult.status === 'fulfilled' && activeResult.value.data?.has_active_file) {
+          setActiveFile(activeResult.value.data.file);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFiles(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [email]);
 
   // 2. Index the chosen uploaded file
@@ -121,6 +125,9 @@ function Rag() {
 
     const formData = new FormData();
     formData.append('question', question);
+    if (activeFile?.file_id) {
+      formData.append('file_id', activeFile.file_id);
+    }
 
     try {
       const res = await pythonApi.post('/rag/ask', formData);

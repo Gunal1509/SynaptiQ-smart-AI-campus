@@ -12,6 +12,7 @@ data:
         id INT AUTO_INCREMENT PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
         email VARCHAR(255) NOT NULL UNIQUE,
+        roll_no VARCHAR(100) NULL UNIQUE,
         password VARCHAR(255) NOT NULL,
         role VARCHAR(20) DEFAULT 'student',
         status VARCHAR(20) DEFAULT 'approved',
@@ -71,6 +72,43 @@ data:
         setting_value VARCHAR(255) NOT NULL,
         description VARCHAR(255) NULL,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS campus_issues (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        student_email VARCHAR(255) NOT NULL,
+        student_name VARCHAR(255),
+        roll_no VARCHAR(100),
+        title VARCHAR(255) NOT NULL,
+        category VARCHAR(100) DEFAULT 'Academic',
+        priority VARCHAR(20) DEFAULT 'medium',
+        description TEXT NOT NULL,
+        status VARCHAR(30) DEFAULT 'open',
+        resolution_note TEXT NULL,
+        resolved_by VARCHAR(255) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_issues_student_status (student_email, status)
+    );
+
+    CREATE TABLE IF NOT EXISTS leave_requests (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        student_email VARCHAR(255) NOT NULL,
+        student_name VARCHAR(255),
+        roll_no VARCHAR(100),
+        department VARCHAR(100),
+        leave_type VARCHAR(50) NOT NULL DEFAULT 'Personal',
+        from_date DATE NOT NULL,
+        to_date DATE NOT NULL,
+        total_days INT DEFAULT 1,
+        reason TEXT NOT NULL,
+        status VARCHAR(30) DEFAULT 'pending',
+        reviewer_email VARCHAR(255) NULL,
+        reviewer_note TEXT NULL,
+        reviewed_at TIMESTAMP NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_leaves_student_status (student_email, status)
     );
 
     INSERT IGNORE INTO system_settings (setting_key, setting_value, description) VALUES

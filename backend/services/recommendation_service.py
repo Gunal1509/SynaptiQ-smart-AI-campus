@@ -4,7 +4,8 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Dict, Any, Optional
-from pymongo import MongoClient
+
+from .db_service import get_mongo_database
 
 from .youtube_service import YouTubeService
 from .embedding_service import EmbeddingService
@@ -53,10 +54,8 @@ class RecommendationService:
         mongo_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017/")
         mongo_db = os.getenv("MONGODB_DB", "ai_campus")
         try:
-            self.mongo_client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
-            self.db = self.mongo_client[mongo_db]
+            self.db = get_mongo_database(mongo_uri, mongo_db)
         except Exception:
-            self.mongo_client = None
             self.db = None
 
     def get_recommendations_for_student(

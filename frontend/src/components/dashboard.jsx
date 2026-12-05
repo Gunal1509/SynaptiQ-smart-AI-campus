@@ -8,34 +8,36 @@ function Dashboard() {
   const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
   const [announcements, setAnnouncements] = useState([]);
-  const [loading, setLoading] = useState(true);
 
   const email = authService.getEmail();
 
   useEffect(() => {
+    let cancelled = false;
     // Fetch live announcements
     nodeApi.get('/announcements')
       .then((res) => {
-        if (Array.isArray(res.data)) {
+        if (!cancelled && Array.isArray(res.data)) {
           setAnnouncements(res.data);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.debug('Failed to load announcements', err);
+      });
 
     if (email) {
       nodeApi.get(`/profile/${email}`)
         .then((res) => {
-          setProfile(res.data);
+          if (!cancelled) {
+            setProfile(res.data);
+          }
         })
         .catch((err) => {
           console.error('Failed to load profile on dashboard', err);
-        })
-        .finally(() => {
-          setLoading(false);
         });
-    } else {
-      setLoading(false);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [email]);
 
   const featureCards = [
@@ -83,6 +85,15 @@ function Dashboard() {
       link: '/examsprint',
       color: '#ea580c',
       bgLight: '#fff7ed',
+    },
+    {
+      title: 'Leave & Issues Portal',
+      desc: 'Apply for medical or academic leave, track approvals, and report campus issues directly to College Management.',
+      icon: 'bi-calendar-check',
+      badge: 'Student Services',
+      link: '/leaves',
+      color: '#16a34a',
+      bgLight: '#f0fdf4',
     },
   ];
 
