@@ -29,9 +29,13 @@ app.use(cors((req, callback) => {
         return callback(null, { origin: true, allowedHeaders: ['Content-Type', 'Authorization'] });
     }
     try {
-        const originHost = new URL(origin).host;
+        const parsedOrigin = new URL(origin);
+        const originHost = parsedOrigin.host;
         const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
         if (originHost && reqHost && originHost === reqHost) {
+            return callback(null, { origin: true, allowedHeaders: ['Content-Type', 'Authorization'] });
+        }
+        if (parsedOrigin.protocol === 'https:' && (originHost.endsWith('.vercel.app') || originHost.endsWith('.trycloudflare.com'))) {
             return callback(null, { origin: true, allowedHeaders: ['Content-Type', 'Authorization'] });
         }
     } catch (_) {
@@ -42,6 +46,8 @@ app.use(cors((req, callback) => {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
+const MYSQL_SSL_ENABLED = String(process.env.MYSQL_SSL || '').trim().toLowerCase() === 'true';
+
 // MySQL Connection Pool for high performance and auto-reconnect
 const pool = mysql.createPool({
     host: process.env.MYSQL_HOST || 'localhost',
@@ -49,6 +55,12 @@ const pool = mysql.createPool({
     user: process.env.MYSQL_USER || 'root',
     password: MYSQL_PASSWORD,
     database: process.env.MYSQL_DATABASE || 'campus',
+    ...(MYSQL_SSL_ENABLED ? {
+        ssl: {
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: String(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED || 'true').trim().toLowerCase() !== 'false'
+        }
+    } : {}),
     waitForConnections: true,
     connectionLimit: 15,
     queueLimit: 0
@@ -56,9 +68,83 @@ const pool = mysql.createPool({
 
 const promiseDb = pool.promise();
 
-// Ensure new portal tables & roll_no column exist on existing MySQL instances
+// Ensure full schema + portal tables exist on fresh cloud or existing MySQL instances
 const ensurePortalSchema = async () => {
     try {
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS users (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                email VARCHAR(255) NOT NULL UNIQUE,
+                roll_no VARCHAR(100) NULL UNIQUE,
+                password VARCHAR(255) NOT NULL,
+                role VARCHAR(20) DEFAULT 'student',
+                status VARCHAR(20) DEFAULT 'approved',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_login TIMESTAMP NULL
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS student_profiles (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                email VARCHAR(255) NOT NULL UNIQUE,
+                student_name VARCHAR(255),
+                reg_no VARCHAR(100),
+                department VARCHAR(100),
+                year VARCHAR(50),
+                phone VARCHAR(50),
+                profile_photo LONGTEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                FOREIGN KEY (email) REFERENCES users(email) ON DELETE CASCADE
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS login_activity (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                user_id INT NULL,
+                email VARCHAR(255) NOT NULL,
+                ip_address VARCHAR(100) NULL,
+                user_agent TEXT NULL,
+                status VARCHAR(50) NOT NULL DEFAULT 'success',
+                login_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_login_email_time (email, login_time)
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                sender_email VARCHAR(255) DEFAULT 'admin@synaptiq.edu',
+                recipient_email VARCHAR(255) NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                message TEXT NOT NULL,
+                type VARCHAR(50) DEFAULT 'info',
+                is_read BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_notif_recipient_created (recipient_email, created_at)
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS announcements (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                title VARCHAR(255) NOT NULL,
+                content TEXT NOT NULL,
+                category VARCHAR(100) DEFAULT 'General',
+                priority VARCHAR(20) DEFAULT 'medium',
+                is_pinned BOOLEAN DEFAULT FALSE,
+                is_active BOOLEAN DEFAULT TRUE,
+                author VARCHAR(255) DEFAULT 'Campus Admin',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+        `);
+        await promiseDb.query(`
+            CREATE TABLE IF NOT EXISTS system_settings (
+                setting_key VARCHAR(100) PRIMARY KEY,
+                setting_value VARCHAR(255) NOT NULL,
+                description VARCHAR(255) NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+        `);
         const [cols] = await promiseDb.query("SHOW COLUMNS FROM users LIKE 'roll_no'");
         if (!cols || cols.length === 0) {
             await promiseDb.query("ALTER TABLE users ADD COLUMN roll_no VARCHAR(100) NULL UNIQUE AFTER email");
@@ -111,6 +197,29 @@ const ensurePortalSchema = async () => {
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 INDEX idx_leaves_student_status (student_email, status)
             )
+        `);
+        await promiseDb.query(`
+            INSERT IGNORE INTO system_settings (setting_key, setting_value, description) VALUES
+            ('require_admin_approval', 'false', 'Require admin approval for new student registrations'),
+            ('allow_signups', 'true', 'Allow public registration on signup page'),
+            ('maintenance_mode', 'false', 'Put portal in maintenance mode (only admins can access)'),
+            ('announcement_banner_enabled', 'true', 'Show announcements banner on student dashboard')
+        `);
+        if (process.env.ADMIN_SEED_PASSWORD) {
+            const [existingAdmin] = await promiseDb.query("SELECT id FROM users WHERE email = ?", [PRIMARY_ADMIN_EMAIL]);
+            if (!existingAdmin || existingAdmin.length === 0) {
+                const adminHash = await bcrypt.hash(process.env.ADMIN_SEED_PASSWORD, 10);
+                await promiseDb.query(
+                    "INSERT INTO users (name, email, password, role, status) VALUES (?, ?, ?, 'admin', 'approved')",
+                    [process.env.ADMIN_SEED_NAME || 'Campus Admin', PRIMARY_ADMIN_EMAIL, adminHash]
+                );
+                console.log('Seeded primary administrator account');
+            }
+        }
+        await promiseDb.query(`
+            INSERT INTO announcements (title, content, category, priority, is_pinned, is_active, author)
+            SELECT 'Welcome to SYNAPTIQ Cloud Portal', 'Welcome to SYNAPTIQ! AI Campus Copilot, RAG syllabus assistant, leave requests, and campus issue helpdesk are online.', 'General', 'high', TRUE, TRUE, 'Chief Administrator'
+            WHERE NOT EXISTS (SELECT 1 FROM announcements LIMIT 1)
         `);
     } catch (schemaErr) {
         console.warn('Portal schema migration warning:', schemaErr.message);
@@ -224,6 +333,15 @@ const requireAdmin = (req, res, next) => {
 // ==========================================
 
 // System Status (Public)
+app.get('/health', async (req, res) => {
+    try {
+        await promiseDb.query('SELECT 1');
+        res.status(200).json({ ok: true, service: 'synaptiq-node', mysql: 'connected', mongodb: mongoDb ? 'connected' : 'pending' });
+    } catch (err) {
+        res.status(503).json({ ok: false, service: 'synaptiq-node', error: err.message });
+    }
+});
+
 app.get('/system-status', async (req, res) => {
     try {
         const [settings] = await promiseDb.query('SELECT setting_key, setting_value FROM system_settings');
@@ -1302,6 +1420,6 @@ app.delete('/admin/issues/:id', authenticateToken, requireAdmin, async (req, res
     }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);
 });

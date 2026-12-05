@@ -29,7 +29,7 @@ cors_origins = [
 ]
 cors_origin_regex = os.getenv(
     "CORS_ORIGIN_REGEX",
-    r"^https://[a-z0-9-]+\.trycloudflare\.com$|^https?://(\d{1,3}\.){3}\d{1,3}(:\d+)?$|^https?://localhost(:\d+)?$"
+    r"^https://[a-z0-9-]+\.(trycloudflare\.com|vercel\.app)$|^https?://(\d{1,3}\.){3}\d{1,3}(:\d+)?$|^https?://localhost(:\d+)?$"
 )
 
 app = FastAPI(title="SYNAPTIQ AI Services", version="2.0.0")
@@ -45,6 +45,11 @@ app.include_router(rag_router)
 
 db = get_mongo_database()
 collection = db["uploads"]
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "service": "synaptiq-fastapi"}
 
 
 @app.get("/llm/status")

@@ -30,6 +30,10 @@ class EmbeddingService:
                 if self._model is None:
                     try:
                         import os
+                        if os.getenv("USE_LIGHTWEIGHT_EMBEDDINGS", "false").strip().lower() == "true":
+                            logger.info("USE_LIGHTWEIGHT_EMBEDDINGS=true; using lightweight deterministic 384-dim encoder.")
+                            self._model = "fallback"
+                            return self._model
                         from sentence_transformers import SentenceTransformer
                         model_name = os.getenv("CUSTOM_EMBEDDING_MODEL", "").strip()
                         if not model_name or not os.path.exists(model_name):
@@ -56,17 +60,27 @@ class EmbeddingService:
             except Exception as ex:
                 logger.warning(f"Model encode failed: {ex}. Falling back to deterministic embedding.")
 
-        # Deterministic semantic hash fallback for resilient execution
+        # Deterministic signed character n-gram & stem hash fallback for lightweight execution
         dim = 384
         out = []
         for t in text_list:
             vec = np.zeros(dim, dtype=np.float32)
-            # Token-based distribution
-            words = t.lower().split()
-            for i, w in enumerate(words):
-                digest = hashlib.sha256(w.encode("utf-8")).digest()
+            tokens = [tok.strip(".,!?:;()[]{}\"'") for tok in t.lower().split()]
+            tokens = [tok for tok in tokens if tok]
+            features = []
+            for pos, w in enumerate(tokens):
+                weight = 1.0 / (1.0 + (pos * 0.05))
+                features.append((w, 1.5 * weight))
+                if len(w) >= 5:
+                    features.append((w[:5], 1.2 * weight))
+                if len(w) >= 3:
+                    for k in range(len(w) - 2):
+                        features.append((w[k:k + 3], 0.6 * weight))
+            for feat, w_val in features:
+                digest = hashlib.sha256(feat.encode("utf-8")).digest()
                 h = int.from_bytes(digest[:4], "big") % dim
-                vec[h] += 1.0 / (1.0 + (i * 0.1))
+                sign = 1.0 if (digest[4] & 1) else -1.0
+                vec[h] += sign * w_val
             norm = np.linalg.norm(vec)
             if norm > 1e-6:
                 vec = vec / norm

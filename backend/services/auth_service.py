@@ -15,11 +15,14 @@ def _get_jwt_secret() -> str:
 def _verify_live_account(token: str) -> Dict[str, Any]:
     """Verify live account status and role against the Node/MySQL auth gateway (fail closed)."""
     node_url = os.getenv("NODE_INTERNAL_URL", "http://localhost:5000").strip().rstrip("/")
+    if node_url and not node_url.startswith(("http://", "https://")):
+        node_url = f"https://{node_url}"
+    verify_timeout = float(os.getenv("AUTH_VERIFY_TIMEOUT", "15.0"))
     try:
         resp = requests.get(
             f"{node_url}/verify-token",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=3.0,
+            timeout=verify_timeout,
         )
     except Exception:
         raise HTTPException(

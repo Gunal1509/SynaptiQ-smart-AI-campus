@@ -1,0 +1,79 @@
+services:
+  - type: web
+    name: synaptiq-node
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: campus
+      - key: MYSQL_SSL
+        value: "true"
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB
+        value: ai_campus
+      - key: PRIMARY_ADMIN_EMAIL
+        value: sivagunal15@gmail.com
+      - key: ADMIN_SEED_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        value: http://localhost
+
+  - type: web
+    name: synaptiq-fastapi
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: JWT_SECRET
+        fromService:
+          type: web
+          name: synaptiq-node
+          envVarKey: JWT_SECRET
+      - key: NODE_INTERNAL_URL
+        fromService:
+          type: web
+          name: synaptiq-node
+          property: host
+      - key: AUTH_VERIFY_TIMEOUT
+        value: "20.0"
+      - key: MONGODB_URI
+        fromService:
+          type: web
+          name: synaptiq-node
+          envVarKey: MONGODB_URI
+      - key: MONGODB_DB
+        value: ai_campus
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: USE_LIGHTWEIGHT_EMBEDDINGS
+        value: "true"
+      - key: YOUTUBE_API_KEY
+        value: ""
+      - key: CORS_ORIGINS
+        value: http://localhost
