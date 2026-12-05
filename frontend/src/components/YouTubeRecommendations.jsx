@@ -201,17 +201,27 @@ const YouTubeRecommendations = () => {
                 <div className="card h-100 border rounded-4 bg-white shadow-xs overflow-hidden card-elevated d-flex flex-column justify-content-between">
                   <div>
                     {/* Thumbnail with duration overlay */}
-                    <div className="position-relative" style={{ aspectRatio: '16/9', overflow: 'hidden', backgroundColor: '#0f172a' }}>
+                    <div
+                      className="position-relative video-thumb-wrap"
+                      style={{ aspectRatio: '16/9', overflow: 'hidden', backgroundColor: '#0f172a', cursor: 'pointer' }}
+                      onClick={() => handleWatchVideo(video)}
+                    >
                       <img
                         src={video.thumbnail || `https://img.youtube.com/vi/${video.video_id}/hqdefault.jpg`}
                         alt={video.title}
-                        className="w-100 h-100 object-fit-cover transition-all"
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => handleWatchVideo(video)}
+                        className="w-100 h-100 object-fit-cover"
                         onError={(e) => {
                           e.target.src = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&q=80&w=400';
                         }}
                       />
+                      <div className="video-play-overlay position-absolute top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center">
+                        <span
+                          className="rounded-circle bg-white text-dark d-flex align-items-center justify-content-center shadow-lg"
+                          style={{ width: '48px', height: '48px' }}
+                        >
+                          <i className="bi bi-play-fill fs-4 ms-1"></i>
+                        </span>
+                      </div>
                       {video.duration && (
                         <span
                           className="position-absolute bottom-0 end-0 m-2 px-2 py-1 rounded text-white fw-semibold"

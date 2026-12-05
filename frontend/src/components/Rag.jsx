@@ -22,6 +22,7 @@ function Rag() {
   const [retrievedContext, setRetrievedContext] = useState('');
   const [asking, setAsking] = useState(false);
   const [showContextAccordion, setShowContextAccordion] = useState(false);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
 
   // 1. Fetch uploaded files and active document on mount
@@ -348,7 +349,7 @@ function Rag() {
               </form>
 
               {/* Answer & Context Display Box */}
-              <div className="flex-grow-1 border rounded-4 p-4 bg-light d-flex flex-column justify-content-center">
+              <div className={`flex-grow-1 border rounded-4 p-4 bg-light d-flex flex-column ${!asking && answer ? 'justify-content-start' : 'justify-content-center'}`}>
                 {asking && (
                   <div className="text-center py-5">
                     <div className="spinner-border text-primary mb-3" role="status"></div>
@@ -358,28 +359,45 @@ function Rag() {
                 )}
 
                 {!asking && answer && (
-                  <div>
-                    <div className="d-flex align-items-center justify-content-between mb-2">
-                      <div className="d-flex align-items-center gap-2">
+                  <div className="fade-slide-up">
+                    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                      <div className="d-flex align-items-center gap-2 flex-wrap">
                         <span className="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-3 py-1">
                           <i className="bi bi-shield-check me-1"></i>Grounded Answer
                         </span>
-                        <small className="text-muted text-truncate" style={{ maxWidth: '300px' }}>
+                        <small className="text-muted text-truncate" style={{ maxWidth: '280px' }}>
                           Source: {activeFile?.file_name}
                         </small>
                       </div>
 
-                      {retrievedContext && (
+                      <div className="d-flex align-items-center gap-3">
                         <button
-                          className="btn btn-sm btn-link text-decoration-none small p-0 text-primary"
-                          onClick={() => setShowContextAccordion(!showContextAccordion)}
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary py-1 px-2 rounded-2 d-inline-flex align-items-center gap-1"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(answer);
+                            setCopiedAnswer(true);
+                            setTimeout(() => setCopiedAnswer(false), 2000);
+                          }}
+                          title="Copy Answer"
                         >
-                          {showContextAccordion ? 'Hide Document Excerpts' : 'View Retrieved Context'}
+                          <i className={`bi ${copiedAnswer ? 'bi-check2 text-success' : 'bi-clipboard'}`}></i>
+                          <span>{copiedAnswer ? 'Copied' : 'Copy'}</span>
                         </button>
-                      )}
+
+                        {retrievedContext && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-link text-decoration-none small p-0 text-primary fw-semibold"
+                            onClick={() => setShowContextAccordion(!showContextAccordion)}
+                          >
+                            {showContextAccordion ? 'Hide Document Excerpts' : 'View Retrieved Context'}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="p-3 bg-white rounded-3 border shadow-xs text-dark leading-relaxed mb-3" style={{ whiteSpace: 'pre-wrap' }}>
+                    <div className="p-3 p-md-4 bg-white rounded-3 border shadow-xs text-dark leading-relaxed mb-3" style={{ whiteSpace: 'pre-wrap' }}>
                       {answer}
                     </div>
 

@@ -8,6 +8,7 @@ function Signup() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -117,20 +118,20 @@ function Signup() {
 
         {/* Right Form Column */}
         <div className="col-lg-6 d-flex align-items-center justify-content-center p-4 p-md-5">
-          <div className="w-100" style={{ maxWidth: '420px' }}>
+          <div className="w-100 card border rounded-4 bg-white p-4 p-sm-5 shadow-sm fade-slide-up" style={{ maxWidth: '460px' }}>
             <div className="d-flex align-items-center gap-2 mb-4 d-lg-none">
               <div
-                className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center"
+                className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center shadow-xs"
                 style={{ width: '36px', height: '36px' }}
               >
                 <i className="bi bi-mortarboard-fill"></i>
               </div>
-              <h5 className="fw-bold mb-0">SynapticQ</h5>
+              <h5 className="fw-bold mb-0 tracking-tight">Synaptic<span className="text-primary">Q</span></h5>
             </div>
 
             <div className="mb-4">
               <h2 className="fw-bold text-dark mb-1">Create Student Account</h2>
-              <p className="text-muted small">Register to start managing courses and academic resources</p>
+              <p className="text-muted small mb-0">Register to start managing courses and academic resources</p>
             </div>
 
             {errorMsg && (
@@ -195,13 +196,22 @@ function Signup() {
                     <i className="bi bi-lock"></i>
                   </span>
                   <input
-                    type="password"
-                    className="form-control border-start-0 ps-0"
+                    type={showPassword ? 'text' : 'password'}
+                    className="form-control border-start-0 border-end-0 ps-0"
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                   />
+                  <button
+                    type="button"
+                    className="input-group-text bg-white border-start-0 text-muted"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    tabIndex={-1}
+                  >
+                    <i className={`bi ${showPassword ? 'bi-eye-slash' : 'bi-eye'}`}></i>
+                  </button>
                 </div>
               </div>
 
@@ -212,7 +222,7 @@ function Signup() {
                     <i className="bi bi-lock-fill"></i>
                   </span>
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     className="form-control border-start-0 ps-0"
                     placeholder="••••••••"
                     value={confirmPassword}

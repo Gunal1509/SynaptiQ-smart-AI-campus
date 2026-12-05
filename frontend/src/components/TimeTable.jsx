@@ -92,11 +92,11 @@ const TimeTable = () => {
 
         {/* Day Selector Pills */}
         <div className="card border rounded-4 p-2 bg-white shadow-sm mb-4">
-          <div className="nav nav-pills nav-fill gap-2" role="tablist">
+          <div className="nav nav-pills nav-fill flex-nowrap overflow-auto gap-2" role="tablist">
             {days.map((day) => (
               <button
                 key={day}
-                className={`nav-link py-2 rounded-3 fw-medium ${
+                className={`nav-link py-2 px-3 rounded-3 fw-medium text-nowrap ${
                   selectedDay === day ? 'active bg-primary text-white shadow-sm' : 'text-secondary hover-bg-light'
                 }`}
                 onClick={() => setSelectedDay(day)}
@@ -133,7 +133,7 @@ const TimeTable = () => {
               <tbody>
                 {currentSchedule.map((slot, idx) => (
                   <tr key={idx} className="border-bottom">
-                    <td className="px-4 py-3 fw-semibold text-dark">
+                    <td className="px-4 py-3 fw-semibold text-dark tabular-nums text-nowrap">
                       <i className="bi bi-alarm me-2 text-primary small"></i>
                       {slot.time}
                     </td>
@@ -176,7 +176,7 @@ const TimeTable = () => {
           <div className="row g-3">
             {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
               <div className="col-12 col-sm-6 col-md-3" key={sem}>
-                <div className="p-3 border rounded-3 d-flex align-items-center justify-content-between bg-light">
+                <div className="p-3 border rounded-3 d-flex align-items-center justify-content-between bg-light card-elevated">
                   <div className="d-flex align-items-center gap-2">
                     <i className="bi bi-file-earmark-pdf text-danger fs-4"></i>
                     <div>

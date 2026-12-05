@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { nodeApi, authService } from '../services/api';
 
@@ -10,6 +10,7 @@ const Layout = ({ children }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [liveNotifications, setLiveNotifications] = useState([]);
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
+  const notifRef = useRef(null);
 
   const email = authService.getEmail();
   const currentUser = authService.getUser();
@@ -43,6 +44,26 @@ const Layout = ({ children }) => {
       fetchNotifications();
     }
   }, [email]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (notifRef.current && !notifRef.current.contains(e.target)) {
+        setShowNotifications(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') {
+        setShowNotifications(false);
+        setSidebarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
 
   const handleLogout = () => {
     authService.logout();
@@ -146,10 +167,7 @@ const Layout = ({ children }) => {
                         : 'text-secondary hover-bg-light'
                     }`
                   }
-                  style={({ isActive }) => ({
-                    backgroundColor: isActive ? '#2563eb' : 'transparent',
-                    fontSize: '0.9rem',
-                  })}
+                  style={{ fontSize: '0.9rem' }}
                 >
                   <i className={`bi ${item.icon} fs-5`}></i>
                   <span>{item.name}</span>
@@ -161,12 +179,12 @@ const Layout = ({ children }) => {
 
         {/* Student Profile Quick View at Bottom */}
         <div className="p-3 border-top bg-light">
-          <div className="d-flex align-items-center justify-content-between p-2 rounded-3 bg-white border shadow-sm">
-            <div className="d-flex align-items-center gap-2 overflow-hidden" onClick={() => navigate('/profiles')} style={{ cursor: 'pointer' }}>
+          <div className="d-flex align-items-center justify-content-between p-2 rounded-3 bg-white border shadow-xs">
+            <div className="d-flex align-items-center gap-2 overflow-hidden flex-grow-1 rounded-2 p-1 hover-bg-light" onClick={() => navigate('/profiles')} style={{ cursor: 'pointer' }} title="Open Profile">
               <img
                 src={profile?.profile_photo || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150"}
                 alt="Avatar"
-                className="rounded-circle object-fit-cover border"
+                className="rounded-circle object-fit-cover border flex-shrink-0"
                 style={{ width: '36px', height: '36px' }}
                 onError={(e) => {
                   e.target.src = "https://cdn-icons-png.flaticon.com/512/3135/3135715.png";
@@ -183,7 +201,7 @@ const Layout = ({ children }) => {
             </div>
             <button
               onClick={handleLogout}
-              className="btn btn-sm btn-outline-danger border-0 p-1 rounded-2"
+              className="btn btn-sm btn-outline-danger border-0 p-1 px-2 rounded-2 flex-shrink-0"
               title="Sign Out"
             >
               <i className="bi bi-box-arrow-right fs-5"></i>
@@ -195,28 +213,29 @@ const Layout = ({ children }) => {
       {/* Main Content Area */}
       <div className="flex-grow-1 d-flex flex-column" style={{ minWidth: 0, overflowX: 'hidden' }}>
         {/* Top Navbar */}
-        <header className="bg-white border-bottom sticky-top px-4 py-3 d-flex align-items-center justify-content-between shadow-xs">
+        <header className="topbar-glass border-bottom sticky-top px-3 px-md-4 py-3 d-flex align-items-center justify-content-between shadow-xs">
           <div className="d-flex align-items-center gap-3">
             <button
               className="btn btn-light border d-lg-none"
               onClick={() => setSidebarOpen(true)}
+              aria-label="Open menu"
             >
               <i className="bi bi-list fs-5"></i>
             </button>
             <div>
               <h1 className="h5 fw-bold text-dark mb-0">{getPageTitle()}</h1>
-              <span className="text-muted" style={{ fontSize: '0.78rem' }}>AI Smart Campus Portal</span>
+              <span className="text-muted d-none d-sm-inline" style={{ fontSize: '0.78rem' }}>AI Smart Campus Portal</span>
             </div>
           </div>
 
-          <div className="d-flex align-items-center gap-3">
-            <span className="badge bg-light text-secondary border px-3 py-2 rounded-pill d-none d-sm-inline-flex align-items-center gap-1">
+          <div className="d-flex align-items-center gap-2 gap-md-3">
+            <span className="badge bg-light text-secondary border px-3 py-2 rounded-pill d-none d-md-inline-flex align-items-center gap-2">
               <span className="p-1 bg-success rounded-circle"></span>
               Academic Session 2025–26
             </span>
 
             {/* Live Notification Bell */}
-            <div className="position-relative">
+            <div className="position-relative" ref={notifRef}>
               <button
                 className="btn btn-light border rounded-circle position-relative p-2 d-flex align-items-center justify-content-center shadow-xs"
                 style={{ width: '40px', height: '40px' }}
@@ -242,8 +261,8 @@ const Layout = ({ children }) => {
               {/* Notification Popover */}
               {showNotifications && (
                 <div
-                  className="card position-absolute end-0 mt-2 shadow-lg border-0 rounded-4 overflow-hidden"
-                  style={{ width: '340px', zIndex: 1100 }}
+                  className="card position-absolute end-0 mt-2 shadow-lg border rounded-4 overflow-hidden fade-slide-up"
+                  style={{ width: 'min(340px, 90vw)', zIndex: 1100 }}
                 >
                   <div className="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
                     <div className="d-flex align-items-center gap-2">

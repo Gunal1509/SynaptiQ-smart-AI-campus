@@ -61,7 +61,7 @@ function Dashboard() {
       title: 'AI Campus Copilot',
       desc: 'Instant answers for coursework, programming assignments, and campus general queries.',
       icon: 'bi-chat-dots',
-      badge: 'LLM 70B',
+      badge: 'Ollama AI',
       link: '/aiassisstant',
       color: '#6366f1',
       bgLight: '#eef2ff',
@@ -164,35 +164,55 @@ function Dashboard() {
         {/* Quick Stats Metric Bar */}
         <div className="row g-3 mb-4">
           <div className="col-6 col-md-3">
-            <div className="card border rounded-4 p-3 bg-white shadow-sm">
-              <div className="text-muted small fw-medium mb-1">Academic Status</div>
-              <div className="h5 fw-bold text-dark mb-0">{profile?.year || '1st Year'}</div>
-              <small className="text-success fw-medium">
+            <div className="card card-elevated rounded-4 p-3 p-md-4 h-100">
+              <div className="d-flex align-items-center justify-content-between mb-2">
+                <div className="text-muted small fw-medium">Academic Status</div>
+                <span className="rounded-3 bg-success-subtle text-success d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
+                  <i className="bi bi-mortarboard small"></i>
+                </span>
+              </div>
+              <div className="h5 fw-bold text-dark mb-1">{profile?.year || '1st Year'}</div>
+              <small className="text-success fw-medium d-inline-flex align-items-center gap-1">
                 <i className="bi bi-check2"></i> Enrolled
               </small>
             </div>
           </div>
 
           <div className="col-6 col-md-3">
-            <div className="card border rounded-4 p-3 bg-white shadow-sm">
-              <div className="text-muted small fw-medium mb-1">Department</div>
-              <div className="h5 fw-bold text-dark mb-0">{profile?.department || 'CSE'}</div>
+            <div className="card card-elevated rounded-4 p-3 p-md-4 h-100">
+              <div className="d-flex align-items-center justify-content-between mb-2">
+                <div className="text-muted small fw-medium">Department</div>
+                <span className="rounded-3 bg-primary-subtle text-primary d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
+                  <i className="bi bi-building small"></i>
+                </span>
+              </div>
+              <div className="h5 fw-bold text-dark mb-1">{profile?.department || 'CSE'}</div>
               <small className="text-muted">Engineering</small>
             </div>
           </div>
 
           <div className="col-6 col-md-3">
-            <div className="card border rounded-4 p-3 bg-white shadow-sm">
-              <div className="text-muted small fw-medium mb-1">RAG Knowledge Base</div>
-              <div className="h5 fw-bold text-dark mb-0">Active</div>
+            <div className="card card-elevated rounded-4 p-3 p-md-4 h-100">
+              <div className="d-flex align-items-center justify-content-between mb-2">
+                <div className="text-muted small fw-medium">RAG Knowledge Base</div>
+                <span className="rounded-3 bg-primary-subtle text-primary d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
+                  <i className="bi bi-cpu small"></i>
+                </span>
+              </div>
+              <div className="h5 fw-bold text-dark mb-1">Active</div>
               <small className="text-primary fw-medium">FAISS Indexed</small>
             </div>
           </div>
 
           <div className="col-6 col-md-3">
-            <div className="card border rounded-4 p-3 bg-white shadow-sm">
-              <div className="text-muted small fw-medium mb-1">Security Session</div>
-              <div className="h5 fw-bold text-dark mb-0">JWT Verified</div>
+            <div className="card card-elevated rounded-4 p-3 p-md-4 h-100">
+              <div className="d-flex align-items-center justify-content-between mb-2">
+                <div className="text-muted small fw-medium">Security Session</div>
+                <span className="rounded-3 bg-light text-secondary border d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
+                  <i className="bi bi-shield-check small"></i>
+                </span>
+              </div>
+              <div className="h5 fw-bold text-dark mb-1">JWT Verified</div>
               <small className="text-muted">Expires in 24h</small>
             </div>
           </div>
@@ -208,17 +228,17 @@ function Dashboard() {
             <span className="text-muted small">Select a service to proceed</span>
           </div>
 
-          <div className="row g-4">
+          <div className="row g-3 g-md-4">
             {featureCards.map((card, idx) => (
-              <div className="col-12 col-md-6 col-xl-3" key={idx}>
+              <div className="col-12 col-md-6 col-xl-4" key={idx}>
                 <div
-                  className="card h-100 border rounded-4 p-4 bg-white shadow-sm card-interactive d-flex flex-column justify-content-between"
+                  className="card h-100 rounded-4 p-4 card-interactive d-flex flex-column justify-content-between"
                   onClick={() => navigate(card.link)}
                 >
                   <div>
                     <div className="d-flex justify-content-between align-items-center mb-3">
                       <div
-                        className="rounded-3 d-flex align-items-center justify-content-center"
+                        className="rounded-3 d-flex align-items-center justify-content-center shadow-xs"
                         style={{
                           width: '46px',
                           height: '46px',
@@ -228,7 +248,7 @@ function Dashboard() {
                       >
                         <i className={`bi ${card.icon} fs-4`}></i>
                       </div>
-                      <span className="badge rounded-pill" style={{ backgroundColor: card.bgLight, color: card.color }}>
+                      <span className="badge rounded-pill px-2 py-1" style={{ backgroundColor: card.bgLight, color: card.color }}>
                         {card.badge}
                       </span>
                     </div>
@@ -239,9 +259,9 @@ function Dashboard() {
                     </p>
                   </div>
 
-                  <div className="pt-2 border-top d-flex align-items-center justify-content-between text-primary small fw-semibold">
+                  <div className="pt-3 border-top d-flex align-items-center justify-content-between text-primary small fw-semibold">
                     <span>Access Tool</span>
-                    <i className="bi bi-arrow-right"></i>
+                    <i className="bi bi-arrow-right card-arrow"></i>
                   </div>
                 </div>
               </div>

@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Layout from './Layout';
-import { pythonApi } from '../services/api';
+import { pythonApi, authService } from '../services/api';
 
 const DEFAULT_QUESTION_BANKS = {
   DBMS: [
@@ -137,9 +137,26 @@ const DEFAULT_QUESTION_BANKS = {
 };
 
 function ExamSprint() {
+  const email = authService.getEmail() || '';
+
+  const [examMode, setExamMode] = useState('syllabus'); // syllabus | course
   const [subject, setSubject] = useState('DBMS');
   const [customTopic, setCustomTopic] = useState('');
-  const [difficulty, setDifficulty] = useState('Standard University');
+  const [difficulty, setDifficulty] = useState('Standard University Assessment (Concept & Syntax)');
+  const [numQuestions, setNumQuestions] = useState(5);
+
+  // Syllabus Upload & Repository RAG State
+  const [repoFiles, setRepoFiles] = useState([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [selectedFileId, setSelectedFileId] = useState('');
+  const [syllabusFile, setSyllabusFile] = useState(null);
+  const [syllabusTitle, setSyllabusTitle] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [ragFocusTopic, setRagFocusTopic] = useState('');
+  const [ragQuizMeta, setRagQuizMeta] = useState(null);
+  const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
+  const [loadingStep, setLoadingStep] = useState('');
+
   const [stage, setStage] = useState('setup'); // setup | testing | review
   const [questions, setQuestions] = useState([]);
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -149,17 +166,72 @@ function ExamSprint() {
   const [aiStudyPlan, setAiStudyPlan] = useState('');
   const [planLoading, setPlanLoading] = useState(false);
 
-  const submitExam = () => {
+  const fetchRepoFiles = useCallback(async () => {
+    setLoadingFiles(true);
+    try {
+      const res = await pythonApi.get('/files', { params: { email } });
+      const files = res.data?.files || [];
+      setRepoFiles(files);
+      if (files.length > 0) {
+        setSelectedFileId((prev) => prev || files[0].id);
+      }
+    } catch (err) {
+      console.error('Failed to fetch syllabus repository:', err);
+    } finally {
+      setLoadingFiles(false);
+    }
+  }, [email]);
+
+  useEffect(() => {
+    let cancelled = false;
+    pythonApi.get('/files', { params: { email } })
+      .then((res) => {
+        if (cancelled) return;
+        const files = res.data?.files || [];
+        setRepoFiles(files);
+        if (files.length > 0) {
+          setSelectedFileId((prev) => prev || files[0].id);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to fetch syllabus repository:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [email]);
+
+  const calculateScore = useCallback((qs = questions, answers = selectedAnswers) => {
+    if (!qs.length) return { correct: 0, total: 0, percentage: 0 };
+    let correct = 0;
+    qs.forEach((q, idx) => {
+      if (answers[idx] === q.correctIndex) {
+        correct += 1;
+      }
+    });
+    return {
+      correct,
+      total: qs.length,
+      percentage: Math.round((correct / qs.length) * 100),
+    };
+  }, [questions, selectedAnswers]);
+
+  const submitExam = useCallback(() => {
     setStage('review');
     const scoreData = calculateScore();
     const missed = questions
       .filter((q, idx) => selectedAnswers[idx] !== q.correctIndex)
-      .map((q) => q.topic || subject);
+      .map((q) => q.topic || (ragQuizMeta?.fileName || subject));
+
+    const resolvedTopic =
+      examMode === 'syllabus'
+        ? (ragFocusTopic.trim() || ragQuizMeta?.fileName || 'Uploaded Syllabus')
+        : (customTopic.trim() || subject);
 
     try {
       pythonApi.post('/recommendations/assessment-result', {
-        subject: subject,
-        topic: customTopic || subject,
+        subject: examMode === 'syllabus' ? (ragQuizMeta?.fileName || 'Syllabus') : subject,
+        topic: resolvedTopic,
         score_percentage: scoreData.percentage,
         total_questions: scoreData.total,
         correct_answers: scoreData.correct,
@@ -168,7 +240,7 @@ function ExamSprint() {
     } catch (e) {
       console.debug(e);
     }
-  };
+  }, [calculateScore, questions, selectedAnswers, ragQuizMeta, subject, examMode, ragFocusTopic, customTopic]);
 
   // Timer countdown during test
   useEffect(() => {
@@ -186,22 +258,110 @@ function ExamSprint() {
       }, 1000);
     }
     return () => clearInterval(timer);
-  }, [stage, timeLeft]);
+  }, [stage, timeLeft, submitExam]);
+
+  const handleSyllabusFilePick = (pickedFile) => {
+    if (!pickedFile) return;
+    setSyllabusFile(pickedFile);
+    if (!syllabusTitle.trim()) {
+      setSyllabusTitle(pickedFile.name.replace(/\.[^/.]+$/, ''));
+    }
+    setStatusMessage({ type: '', text: '' });
+  };
 
   const handleStartExam = async () => {
+    setStatusMessage({ type: '', text: '' });
+
+    if (examMode === 'syllabus') {
+      if (!syllabusFile && !selectedFileId) {
+        setStatusMessage({
+          type: 'warning',
+          text: 'Please upload a syllabus file or select an existing document from your repository.',
+        });
+        return;
+      }
+
+      setGenerating(true);
+      try {
+        let targetFileId = selectedFileId;
+
+        // 1. If a new syllabus file was chosen, upload it first
+        if (syllabusFile) {
+          setLoadingStep('Uploading syllabus to repository...');
+          const ext = syllabusFile.name.split('.').pop()?.toLowerCase() || 'pdf';
+          const uploadForm = new FormData();
+          uploadForm.append('fileName', syllabusTitle.trim() || syllabusFile.name);
+          uploadForm.append('email', email || 'student@campus.edu');
+          uploadForm.append('userId', email || 'student');
+          uploadForm.append('fileType', ext);
+          uploadForm.append('file', syllabusFile);
+
+          const uploadRes = await pythonApi.post('/upload', uploadForm, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+          });
+          targetFileId = uploadRes.data?.fileId;
+          if (!targetFileId) {
+            throw new Error('File upload did not return a valid fileId.');
+          }
+          setSelectedFileId(targetFileId);
+          setSyllabusFile(null);
+          fetchRepoFiles();
+        }
+
+        // 2. Index into FAISS & generate grounded MCQ quiz using RAG + Groq AI
+        setLoadingStep('Vectorizing syllabus in FAISS & generating AI quiz...');
+        const quizForm = new FormData();
+        quizForm.append('file_id', targetFileId);
+        quizForm.append('focus_topic', ragFocusTopic.trim());
+        quizForm.append('difficulty', difficulty);
+        quizForm.append('num_questions', String(numQuestions));
+
+        const quizRes = await pythonApi.post('/rag/generate-quiz', quizForm);
+        const generated = quizRes.data?.questions;
+        if (!Array.isArray(generated) || generated.length === 0) {
+          throw new Error('No quiz questions could be generated from this syllabus.');
+        }
+
+        setRagQuizMeta({
+          fileName: quizRes.data.file_name,
+          chunkCount: quizRes.data.chunk_count,
+          retrievedChunks: quizRes.data.retrieved_chunks,
+          sourceMode: quizRes.data.source_mode,
+        });
+        setQuestions(generated);
+        setSelectedAnswers({});
+        setCurrentIdx(0);
+        setTimeLeft(generated.length * 60);
+        setStage('testing');
+        setAiStudyPlan('');
+      } catch (err) {
+        console.error('RAG syllabus quiz error:', err);
+        const detail =
+          err.response?.data?.detail ||
+          err.message ||
+          'Failed to generate quiz from uploaded syllabus. Please ensure FastAPI backend is running.';
+        setStatusMessage({ type: 'danger', text: detail });
+      } finally {
+        setGenerating(false);
+        setLoadingStep('');
+      }
+      return;
+    }
+
+    // Standard Course / Custom Topic mode
     setGenerating(true);
+    setRagQuizMeta(null);
+    setLoadingStep(customTopic.trim() ? 'Generating AI questions for custom topic...' : 'Preparing mock exam...');
     let bank = DEFAULT_QUESTION_BANKS[subject] || DEFAULT_QUESTION_BANKS.DBMS;
 
-    // If custom topic provided, attempt AI prompt to generate custom questions
     if (customTopic.trim()) {
       try {
-        const prompt = `Generate a JSON array of 5 rigorous multiple-choice questions for university students on "${customTopic}". Each object must have: "question", "options" (array of 4 strings), "correctIndex" (0-3), "explanation", and "topic". Return ONLY valid JSON array with no extra markdown.`;
+        const prompt = `Generate a JSON array of ${numQuestions} rigorous multiple-choice questions for university students on "${customTopic}" at difficulty "${difficulty}". Each object must have: "question", "options" (array of 4 strings), "correctIndex" (0-3), "explanation", and "topic". Return ONLY valid JSON array with no extra markdown.`;
         const formData = new FormData();
         formData.append('question', prompt);
 
         const res = await pythonApi.post('/ask', formData);
         if (res.data && res.data.answer) {
-          // Parse JSON from answer
           const match = res.data.answer.match(/\[[\s\S]*\]/);
           if (match) {
             const parsed = JSON.parse(match[0]);
@@ -218,9 +378,10 @@ function ExamSprint() {
     setQuestions(bank);
     setSelectedAnswers({});
     setCurrentIdx(0);
-    setTimeLeft(bank.length * 60); // 1 minute per question
+    setTimeLeft(bank.length * 60);
     setStage('testing');
     setGenerating(false);
+    setLoadingStep('');
     setAiStudyPlan('');
   };
 
@@ -231,23 +392,10 @@ function ExamSprint() {
     }));
   };
 
-  const calculateScore = () => {
-    let correct = 0;
-    questions.forEach((q, idx) => {
-      if (selectedAnswers[idx] === q.correctIndex) {
-        correct += 1;
-      }
-    });
-    return {
-      correct,
-      total: questions.length,
-      percentage: Math.round((correct / questions.length) * 100),
-    };
-  };
-
   const handleGenerateStudyPlan = async () => {
     setPlanLoading(true);
     const scoreData = calculateScore();
+    const targetSubject = ragQuizMeta ? ragQuizMeta.fileName : (customTopic.trim() || subject);
 
     // Find wrong topics
     const missedTopics = questions
@@ -255,19 +403,20 @@ function ExamSprint() {
       .map((q) => `${q.topic}: ${q.question}`)
       .join('; ');
 
-    const prompt = `Student scored ${scoreData.percentage}% on an exam on ${subject}. They missed questions on these topics: [${missedTopics || 'None - 100% score'}]. Generate a structured 48-Hour Exam Revision Blueprint with prioritized weak-point recovery, recommended formula/concept review, and 3 key high-probability exam questions to prepare. Keep it actionable and concise.`;
+    const prompt = `Student scored ${scoreData.percentage}% on an exam for "${targetSubject}". They missed questions on these topics: [${missedTopics || 'None - 100% score'}]. Generate a structured 48-Hour Exam Revision Blueprint with prioritized weak-point recovery, recommended formula/concept review, and 3 key high-probability exam questions to prepare. Keep it actionable and concise.`;
 
     try {
       const formData = new FormData();
       formData.append('question', prompt);
-      const res = await pythonApi.post('/ask', formData);
+      const endpoint = ragQuizMeta ? '/rag/ask' : '/ask';
+      const res = await pythonApi.post(endpoint, formData);
       if (res.data && res.data.answer) {
         setAiStudyPlan(res.data.answer);
       }
     } catch (e) {
       console.error(e);
       setAiStudyPlan(
-        `### 48-Hour Rapid Revision Plan for ${subject}\n\n1. **Focus on Missed Concepts:** Dedicate the first 2 hours to reading definitions and textbook examples of your incorrect questions.\n2. **Practice Active Recall:** Write down functional dependencies and algorithm steps from memory without looking at notes.\n3. **Solve Previous Year Papers:** Attempt at least 2 complete past semester exams under timed conditions.`
+        `### 48-Hour Rapid Revision Plan for ${targetSubject}\n\n1. **Focus on Missed Concepts:** Dedicate the first 2 hours to reading definitions and textbook examples of your incorrect questions.\n2. **Practice Active Recall:** Write down functional dependencies and algorithm steps from memory without looking at notes.\n3. **Solve Previous Year Papers:** Attempt at least 2 complete past semester exams under timed conditions.`
       );
     } finally {
       setPlanLoading(false);
@@ -303,55 +452,263 @@ function ExamSprint() {
             <div className="row g-4">
               <div className="col-lg-7">
                 <div className="card border rounded-4 p-4 bg-white shadow-sm">
-                  <h5 className="fw-bold text-dark mb-3">Configure Mock Exam Session</h5>
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <h5 className="fw-bold text-dark mb-0">Configure Mock Exam Session</h5>
+                    <span className="badge bg-light text-secondary border rounded-pill px-3 py-1">
+                      {examMode === 'syllabus' ? 'RAG + AI Grounded' : 'Course Bank'}
+                    </span>
+                  </div>
 
-                  <div className="mb-4">
-                    <label className="form-label small fw-semibold text-dark">
-                      Select University Course
-                    </label>
-                    <div className="row g-2">
-                      {[
-                        { id: 'DBMS', label: 'Database Systems', code: 'CS8592', icon: 'bi-database' },
-                        { id: 'Networks', label: 'Computer Networks', code: 'CS8591', icon: 'bi-hdd-network' },
-                        { id: 'OS', label: 'Operating Systems', code: 'CS8492', icon: 'bi-motherboard' },
-                      ].map((item) => (
-                        <div className="col-4" key={item.id}>
-                          <div
-                            className={`p-3 border rounded-3 text-center transition-all ${
-                              subject === item.id && !customTopic
-                                ? 'border-primary bg-primary-subtle text-primary fw-bold'
-                                : 'bg-light text-secondary hover-bg-light'
-                            }`}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => {
-                              setSubject(item.id);
-                              setCustomTopic('');
-                            }}
-                          >
-                            <i className={`bi ${item.icon} fs-4 d-block mb-1`}></i>
-                            <div className="small text-truncate">{item.label}</div>
-                            <small className="text-muted" style={{ fontSize: '0.68rem' }}>{item.code}</small>
-                          </div>
-                        </div>
-                      ))}
+                  {statusMessage.text && (
+                    <div className={`alert alert-${statusMessage.type} alert-dismissible fade show rounded-3 small mb-3`} role="alert">
+                      <i className={`bi ${statusMessage.type === 'danger' ? 'bi-exclamation-triangle-fill' : 'bi-info-circle-fill'} me-2`}></i>
+                      {statusMessage.text}
+                      <button
+                        type="button"
+                        className="btn-close"
+                        onClick={() => setStatusMessage({ type: '', text: '' })}
+                      ></button>
+                    </div>
+                  )}
+
+                  {/* Source Mode Toggle */}
+                  <div className="p-1 bg-light border rounded-3 mb-4">
+                    <div className="nav nav-pills nav-fill gap-1">
+                      <button
+                        type="button"
+                        className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                          examMode === 'syllabus' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                        }`}
+                        onClick={() => setExamMode('syllabus')}
+                      >
+                        <i className="bi bi-file-earmark-arrow-up"></i>
+                        <span>Upload / Select Syllabus (RAG)</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                          examMode === 'course' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                        }`}
+                        onClick={() => setExamMode('course')}
+                      >
+                        <i className="bi bi-journal-code"></i>
+                        <span>Standard Courses / Topic</span>
+                      </button>
                     </div>
                   </div>
 
-                  <div className="mb-4">
-                    <label className="form-label small fw-semibold text-dark">
-                      Or Test on Custom Topic / Syllabus Chapter
-                    </label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="e.g. Distributed Consensus & Raft, or Compiler Syntax Analysis"
-                      value={customTopic}
-                      onChange={(e) => setCustomTopic(e.target.value)}
-                    />
-                    <small className="text-muted">
-                      When provided, Groq AI will generate tailored questions specifically for this topic.
-                    </small>
-                  </div>
+                  {examMode === 'syllabus' ? (
+                    <div>
+                      {/* Upload New Syllabus Dropzone */}
+                      <div className="mb-3">
+                        <label className="form-label small fw-semibold text-dark">
+                          Upload New Syllabus Document (PDF, DOCX, TXT, PPTX)
+                        </label>
+                        <div
+                          className="dropzone-area border border-2 border-dashed rounded-4 p-4 text-center"
+                          style={{
+                            backgroundColor: syllabusFile ? '#f0fdf4' : isDragging ? '#eff6ff' : '#f8fafc',
+                            borderColor: syllabusFile ? '#86efac' : isDragging ? '#2563eb' : '#cbd5e1',
+                            cursor: 'pointer',
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDragging(true);
+                          }}
+                          onDragLeave={() => setIsDragging(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDragging(false);
+                            if (e.dataTransfer.files?.[0]) {
+                              handleSyllabusFilePick(e.dataTransfer.files[0]);
+                            }
+                          }}
+                          onClick={() => document.getElementById('examSyllabusInput').click()}
+                        >
+                          <input
+                            id="examSyllabusInput"
+                            type="file"
+                            className="d-none"
+                            accept=".pdf,.docx,.txt,.pptx"
+                            onChange={(e) => handleSyllabusFilePick(e.target.files?.[0])}
+                          />
+
+                          <div
+                            className="rounded-circle d-flex align-items-center justify-content-center mx-auto mb-2 shadow-xs"
+                            style={{
+                              width: '44px',
+                              height: '44px',
+                              backgroundColor: syllabusFile ? '#dcfce7' : '#eff6ff',
+                              color: syllabusFile ? '#16a34a' : '#2563eb',
+                            }}
+                          >
+                            <i className={`bi ${syllabusFile ? 'bi-file-earmark-check-fill' : 'bi-cloud-arrow-up'} fs-5`}></i>
+                          </div>
+
+                          {syllabusFile ? (
+                            <div>
+                              <div className="fw-bold text-success small">{syllabusFile.name}</div>
+                              <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                {(syllabusFile.size / 1024 / 1024).toFixed(2)} MB • Ready to vectorize & generate quiz
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-link text-danger text-decoration-none p-0 mt-1 small"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSyllabusFile(null);
+                                  setSyllabusTitle('');
+                                }}
+                              >
+                                Remove selected file
+                              </button>
+                            </div>
+                          ) : (
+                            <div>
+                              <div className="fw-semibold text-dark small">
+                                Drop your syllabus here or click to browse
+                              </div>
+                              <small className="text-muted">
+                                Automatically indexes into FAISS and generates grounded MCQs
+                              </small>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {syllabusFile && (
+                        <div className="mb-3 fade-slide-up">
+                          <label className="form-label small fw-semibold text-dark">
+                            Syllabus Title
+                          </label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            placeholder="e.g. CS8592 DBMS Complete Syllabus"
+                            value={syllabusTitle}
+                            onChange={(e) => setSyllabusTitle(e.target.value)}
+                          />
+                        </div>
+                      )}
+
+                      {/* Or Select Previously Uploaded File */}
+                      <div className="mb-3">
+                        <div className="d-flex justify-content-between align-items-center mb-1">
+                          <label className="form-label small fw-semibold text-dark mb-0">
+                            {syllabusFile ? 'Or Use Existing Repository Syllabus Instead' : 'Select Uploaded Syllabus from Repository'}
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-link text-decoration-none p-0 small text-primary"
+                            onClick={fetchRepoFiles}
+                            disabled={loadingFiles}
+                          >
+                            <i className={`bi bi-arrow-clockwise me-1 ${loadingFiles ? 'spin' : ''}`}></i>
+                            Refresh
+                          </button>
+                        </div>
+                        <select
+                          className="form-select"
+                          value={selectedFileId}
+                          onChange={(e) => {
+                            setSelectedFileId(e.target.value);
+                            if (syllabusFile) setSyllabusFile(null);
+                          }}
+                          disabled={loadingFiles || repoFiles.length === 0}
+                        >
+                          {repoFiles.length === 0 ? (
+                            <option value="">No uploaded syllabus files yet — upload one above</option>
+                          ) : (
+                            repoFiles.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.fileName} ({(f.fileType || 'pdf').toUpperCase()})
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      {/* Optional Unit / Chapter Focus */}
+                      <div className="row g-3 mb-4">
+                        <div className="col-md-8">
+                          <label className="form-label small fw-semibold text-dark">
+                            Focus Unit / Topic (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            placeholder="e.g. Unit 3 Normalization, or leave blank for full syllabus"
+                            value={ragFocusTopic}
+                            onChange={(e) => setRagFocusTopic(e.target.value)}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label small fw-semibold text-dark">
+                            Questions
+                          </label>
+                          <select
+                            className="form-select"
+                            value={numQuestions}
+                            onChange={(e) => setNumQuestions(Number(e.target.value))}
+                          >
+                            <option value={5}>5 Questions</option>
+                            <option value={7}>7 Questions</option>
+                            <option value={10}>10 Questions</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="mb-4">
+                        <label className="form-label small fw-semibold text-dark">
+                          Select University Course
+                        </label>
+                        <div className="row g-2">
+                          {[
+                            { id: 'DBMS', label: 'Database Systems', code: 'CS8592', icon: 'bi-database' },
+                            { id: 'Networks', label: 'Computer Networks', code: 'CS8591', icon: 'bi-hdd-network' },
+                            { id: 'OS', label: 'Operating Systems', code: 'CS8492', icon: 'bi-motherboard' },
+                          ].map((item) => (
+                            <div className="col-4" key={item.id}>
+                              <div
+                                className={`p-3 border rounded-3 text-center transition-all ${
+                                  subject === item.id && !customTopic
+                                    ? 'border-primary bg-primary-subtle text-primary fw-bold'
+                                    : 'bg-light text-secondary hover-bg-light'
+                                }`}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => {
+                                  setSubject(item.id);
+                                  setCustomTopic('');
+                                }}
+                              >
+                                <i className={`bi ${item.icon} fs-4 d-block mb-1`}></i>
+                                <div className="small text-truncate">{item.label}</div>
+                                <small className="text-muted" style={{ fontSize: '0.68rem' }}>{item.code}</small>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="mb-4">
+                        <label className="form-label small fw-semibold text-dark">
+                          Or Test on Custom Topic / Chapter
+                        </label>
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="e.g. Distributed Consensus & Raft, or Compiler Syntax Analysis"
+                          value={customTopic}
+                          onChange={(e) => setCustomTopic(e.target.value)}
+                        />
+                        <small className="text-muted">
+                          When provided, Groq AI will generate tailored questions specifically for this topic.
+                        </small>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mb-4">
                     <label className="form-label small fw-semibold text-dark">
@@ -376,12 +733,14 @@ function ExamSprint() {
                     {generating ? (
                       <>
                         <span className="spinner-border spinner-border-sm" role="status"></span>
-                        <span>Compiling Diagnostic Exam...</span>
+                        <span>{loadingStep || 'Compiling Diagnostic Exam...'}</span>
                       </>
                     ) : (
                       <>
-                        <i className="bi bi-play-circle-fill fs-5"></i>
-                        <span>Start Adaptive Mock Exam</span>
+                        <i className={`bi ${examMode === 'syllabus' ? 'bi-stars' : 'bi-play-circle-fill'} fs-5`}></i>
+                        <span>
+                          {examMode === 'syllabus' ? 'Generate RAG Syllabus Quiz & Start' : 'Start Adaptive Mock Exam'}
+                        </span>
                       </>
                     )}
                   </button>
@@ -435,23 +794,41 @@ function ExamSprint() {
 
         {/* Stage 2: Live Testing Simulator */}
         {stage === 'testing' && questions.length > 0 && (
-          <div style={{ maxWidth: '820px', margin: '0 auto' }}>
+          <div className="fade-slide-up" style={{ maxWidth: '820px', margin: '0 auto' }}>
             {/* Top Bar with Timer & Progress */}
-            <div className="card border rounded-4 p-3 bg-white shadow-sm mb-3 d-flex flex-row justify-content-between align-items-center">
-              <div>
-                <span className="badge bg-light text-secondary border px-3 py-1 rounded-pill me-2">
-                  {customTopic || subject} Mock Exam
-                </span>
-                <span className="fw-bold text-dark small">
-                  Question {currentIdx + 1} of {questions.length}
-                </span>
-              </div>
+            <div className="card border rounded-4 p-3 bg-white shadow-sm mb-3">
+              <div className="d-flex justify-content-between align-items-center mb-2">
+                <div className="d-flex align-items-center flex-wrap gap-2">
+                  <span className="badge bg-light text-secondary border px-3 py-1 rounded-pill">
+                    {ragQuizMeta ? `RAG: ${ragQuizMeta.fileName}` : `${customTopic || subject} Mock Exam`}
+                  </span>
+                  {ragQuizMeta && (
+                    <span className="badge bg-primary-subtle text-primary border border-primary-subtle px-2 py-1 rounded-pill">
+                      <i className="bi bi-cpu me-1"></i>
+                      {ragQuizMeta.retrievedChunks} Excerpts
+                    </span>
+                  )}
+                  <span className="fw-bold text-dark small tabular-nums">
+                    Question {currentIdx + 1} of {questions.length}
+                  </span>
+                </div>
 
-              <div className="d-flex align-items-center gap-2">
-                <i className={`bi bi-alarm fs-5 ${timeLeft < 60 ? 'text-danger animate-pulse' : 'text-primary'}`}></i>
-                <span className={`fw-bold fs-6 ${timeLeft < 60 ? 'text-danger' : 'text-dark'}`}>
-                  {formatTime(timeLeft)}
-                </span>
+                <div className="d-flex align-items-center gap-2 px-3 py-1 rounded-pill bg-light border">
+                  <i className={`bi bi-alarm fs-6 ${timeLeft < 60 ? 'text-danger animate-pulse' : 'text-primary'}`}></i>
+                  <span className={`fw-bold small tabular-nums ${timeLeft < 60 ? 'text-danger' : 'text-dark'}`}>
+                    {formatTime(timeLeft)}
+                  </span>
+                </div>
+              </div>
+              <div className="progress" style={{ height: '6px', borderRadius: '999px' }}>
+                <div
+                  className="progress-bar bg-primary transition-all"
+                  role="progressbar"
+                  style={{ width: `${Math.round(((currentIdx + 1) / questions.length) * 100)}%` }}
+                  aria-valuenow={currentIdx + 1}
+                  aria-valuemin={0}
+                  aria-valuemax={questions.length}
+                />
               </div>
             </div>
 
@@ -544,9 +921,17 @@ function ExamSprint() {
                   <div className="card border rounded-4 p-4 p-md-5 bg-white shadow-sm mb-4">
                     <div className="row align-items-center g-4">
                       <div className="col-md-7">
-                        <span className={`badge ${isPassing ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis'} px-3 py-1 rounded-pill mb-2`}>
-                          Diagnostic Complete
-                        </span>
+                        <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
+                          <span className={`badge ${isPassing ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis'} px-3 py-1 rounded-pill`}>
+                            Diagnostic Complete
+                          </span>
+                          {ragQuizMeta && (
+                            <span className="badge bg-primary-subtle text-primary border border-primary-subtle px-3 py-1 rounded-pill">
+                              <i className="bi bi-file-earmark-check me-1"></i>
+                              RAG Syllabus: {ragQuizMeta.fileName}
+                            </span>
+                          )}
+                        </div>
                         <h3 className="fw-bold text-dark mb-2">
                           Syllabus Readiness Score: {score.percentage}%
                         </h3>

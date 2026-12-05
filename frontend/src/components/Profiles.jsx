@@ -145,12 +145,27 @@ const Profiles = () => {
                     e.target.src = 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png';
                   }}
                 />
+                <label
+                  htmlFor="avatarUploadInput"
+                  className="position-absolute bottom-0 end-0 btn btn-primary btn-sm rounded-circle d-flex align-items-center justify-content-center shadow-sm border border-2 border-white"
+                  style={{ width: '34px', height: '34px', cursor: 'pointer', padding: 0 }}
+                  title="Update Avatar Photo"
+                >
+                  <i className="bi bi-camera-fill" style={{ fontSize: '0.8rem' }}></i>
+                </label>
+                <input
+                  id="avatarUploadInput"
+                  type="file"
+                  accept="image/*"
+                  className="d-none"
+                  onChange={handlePhotoChange}
+                />
               </div>
 
               <h5 className="fw-bold text-dark mb-1">{studentName || 'Student Name'}</h5>
               <p className="text-muted small mb-3">{email}</p>
 
-              <div className="d-flex justify-content-center gap-2 mb-3">
+              <div className="d-flex justify-content-center flex-wrap gap-2 mb-3">
                 <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1">
                   {department || 'Department Unset'}
                 </span>
@@ -160,28 +175,29 @@ const Profiles = () => {
               </div>
 
               <div className="border-top pt-3 text-start small">
-                <div className="d-flex justify-content-between py-1">
-                  <span className="text-muted">Register Number:</span>
+                <div className="d-flex justify-content-between py-2 border-bottom">
+                  <span className="text-muted">Register Number</span>
                   <span className="fw-semibold text-dark">{regNo || '—'}</span>
                 </div>
-                <div className="d-flex justify-content-between py-1">
-                  <span className="text-muted">Contact Phone:</span>
+                <div className="d-flex justify-content-between py-2 border-bottom">
+                  <span className="text-muted">Contact Phone</span>
                   <span className="fw-semibold text-dark">{phone || '—'}</span>
                 </div>
-                <div className="d-flex justify-content-between py-1">
-                  <span className="text-muted">Portal Auth:</span>
-                  <span className="badge bg-success-subtle text-success">Active JWT</span>
+                <div className="d-flex justify-content-between align-items-center py-2">
+                  <span className="text-muted">Portal Auth</span>
+                  <span className="badge bg-success-subtle text-success rounded-pill px-2 py-1">Active JWT</span>
                 </div>
               </div>
 
-              <div className="mt-3 text-start">
-                <label className="form-label small text-muted fw-medium">Update Avatar</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="form-control form-control-sm"
-                  onChange={handlePhotoChange}
-                />
+              <div className="mt-3">
+                <label
+                  htmlFor="avatarUploadInput"
+                  className="btn btn-outline-primary btn-sm w-100 rounded-3 d-flex align-items-center justify-content-center gap-2"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <i className="bi bi-upload"></i>
+                  <span>Upload New Avatar</span>
+                </label>
               </div>
             </div>
           </div>

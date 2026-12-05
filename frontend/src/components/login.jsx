@@ -6,6 +6,7 @@ function Login({ setuser }) {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -81,16 +82,16 @@ function Login({ setuser }) {
               Access lecture syllabus repositories, query your documents using RAG, schedule classes, and tap into instant course assistance with our dedicated AI copilot.
             </p>
 
-            <div className="d-flex flex-column gap-3">
-              <div className="d-flex align-items-center gap-3 text-light small">
+            <div className="d-flex flex-column gap-2">
+              <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
                 <span>Secure JWT-authenticated academic access</span>
               </div>
-              <div className="d-flex align-items-center gap-3 text-light small">
+              <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
                 <span>Retrieval-Augmented Generation (RAG) for lecture notes</span>
               </div>
-              <div className="d-flex align-items-center gap-3 text-light small">
+              <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
                 <span>Interactive timetable and dynamic course syllabus</span>
               </div>
@@ -105,21 +106,21 @@ function Login({ setuser }) {
 
         {/* Right Form Column */}
         <div className="col-lg-6 d-flex align-items-center justify-content-center p-4 p-md-5">
-          <div className="w-100" style={{ maxWidth: '420px' }}>
+          <div className="w-100 card border rounded-4 bg-white p-4 p-sm-5 shadow-sm fade-slide-up" style={{ maxWidth: '450px' }}>
             {/* Mobile Header */}
             <div className="d-flex align-items-center gap-2 mb-4 d-lg-none">
               <div
-                className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center"
+                className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center shadow-xs"
                 style={{ width: '36px', height: '36px' }}
               >
                 <i className="bi bi-mortarboard-fill"></i>
               </div>
-              <h5 className="fw-bold mb-0">SynapticQ</h5>
+              <h5 className="fw-bold mb-0 tracking-tight">Synaptic<span className="text-primary">Q</span></h5>
             </div>
 
             <div className="mb-4">
               <h2 className="fw-bold text-dark mb-1">Sign in to your account</h2>
-              <p className="text-muted small">Enter your campus credentials to access your dashboard</p>
+              <p className="text-muted small mb-0">Enter your campus credentials to access your dashboard</p>
             </div>
 
             {errorMsg && (
@@ -150,20 +151,29 @@ function Login({ setuser }) {
               <div className="mb-4">
                 <div className="d-flex justify-content-between align-items-center mb-1">
                   <label className="form-label text-dark fw-medium small mb-0">Password</label>
-                  <a href="#" className="small text-primary text-decoration-none">Forgot?</a>
+                  <a href="#" className="small text-primary text-decoration-none fw-medium">Forgot?</a>
                 </div>
                 <div className="input-group">
                   <span className="input-group-text bg-white border-end-0 text-muted">
                     <i className="bi bi-lock"></i>
                   </span>
                   <input
-                    type="password"
-                    className="form-control border-start-0 ps-0"
+                    type={showPassword ? 'text' : 'password'}
+                    className="form-control border-start-0 border-end-0 ps-0"
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                   />
+                  <button
+                    type="button"
+                    className="input-group-text bg-white border-start-0 text-muted"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    tabIndex={-1}
+                  >
+                    <i className={`bi ${showPassword ? 'bi-eye-slash' : 'bi-eye'}`}></i>
+                  </button>
                 </div>
               </div>
 

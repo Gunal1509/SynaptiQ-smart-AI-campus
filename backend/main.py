@@ -6,11 +6,11 @@ from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pymongo import MongoClient
-from groq import Groq
 import datetime
 
 from routes.recommendation_routes import recommendation_router
 from routes.rag_routes import rag_router
+from services.llm_service import llm_service
 
 SECRET_KEY = os.getenv("JWT_SECRET", "synaptiqsecret2026")
 ALGORITHM = "HS256"
@@ -26,34 +26,40 @@ mongo_client = MongoClient(mongo_uri)
 db = mongo_client[mongo_db_name]
 collection = db['uploads']
 
-def get_groq_client():
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if api_key:
-        try:
-            return Groq(api_key=api_key)
-        except Exception:
-            return None
-    return None
+@app.get("/llm/status")
+async def llm_status():
+    return llm_service.get_status()
+
 
 @app.post("/ask")
 async def ask(question: str = Form(...)):
-    client = get_groq_client()
-    if not client:
+    try:
+        answer_text, provider, model = llm_service.chat_completion(
+            messages=[
+                {
+                    "role": "user",
+                    "content": question,
+                }
+            ],
+            max_tokens=900,
+            temperature=0.4,
+        )
         return {
-            "answer": "Groq AI Assistant is currently operating in offline mode. Please add your GROQ_API_KEY to backend/.env to enable live Llama 3.3 completions."
+            "answer": answer_text,
+            "provider": provider,
+            "model": model,
         }
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[
-            {
-                "role": "user",
-                "content": question
-            }
-        ]
-    )
-    return {
-        "answer": response.choices[0].message.content
-    }
+    except Exception as exc:
+        return {
+            "answer": (
+                f"Free local Ollama model is not ready yet ({exc}).\n\n"
+                "To enable free local AI inference:\n"
+                "1. Install Ollama from https://ollama.com/download (or `winget install Ollama.Ollama`)\n"
+                "2. Pull a free model: `ollama pull llama3.2`\n"
+                "3. Ensure Ollama is running (`ollama serve`) on `http://localhost:11434`."
+            ),
+            "offline": True,
+        }
 @app.post('/upload')
 async def upload(
 fileName:str=Form(...),

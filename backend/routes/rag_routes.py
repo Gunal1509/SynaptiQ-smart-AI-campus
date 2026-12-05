@@ -1,5 +1,9 @@
 import os
 import re
+import json
+import random
+import zipfile
+import xml.etree.ElementTree as ET
 import datetime
 import logging
 from typing import Optional, List, Dict, Any, Tuple
@@ -9,12 +13,12 @@ from pymongo import MongoClient
 import numpy as np
 import faiss
 from pypdf import PdfReader
-from groq import Groq
 from dotenv import load_dotenv
 
 load_dotenv()
 
 from services.embedding_service import EmbeddingService
+from services.llm_service import llm_service
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +30,6 @@ mongo_db_name = os.getenv("MONGODB_DB", "ai_campus")
 mongo_client = MongoClient(mongo_uri)
 db = mongo_client[mongo_db_name]
 uploads_collection = db['uploads']
-
-# Dynamic Groq client for grounded answer synthesis
-def get_groq_client() -> Optional[Groq]:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if api_key:
-        try:
-            return Groq(api_key=api_key)
-        except Exception as e:
-            logger.warning(f"Error initializing Groq client: {e}")
-            return None
-    return None
 
 # Active RAG state with normalized FAISS IndexFlatIP
 active_rag_state: Dict[str, Any] = {
@@ -128,7 +121,7 @@ def synthesize_extractive_fallback(question: str, chunks: List[str], file_name: 
         return (
             f"### Grounded Reference from `{file_name}`\n\n"
             f"{chunks[0]}\n\n"
-            f"*(Add `GROQ_API_KEY` to `backend/.env` for conversational multi-sentence synthesis)*"
+            f"*(Start local Ollama with `ollama pull llama3.2` for conversational multi-sentence synthesis)*"
         )
 
     # Pick top unique sentences
@@ -239,6 +232,108 @@ async def get_active_rag_document():
     }
 
 
+def _extract_text_from_file(file_path: str) -> str:
+    """Extract readable text from PDF, TXT/MD, DOCX, or PPTX files."""
+    lower = file_path.lower()
+    text = ""
+
+    if lower.endswith(".pdf"):
+        reader = PdfReader(file_path)
+        for page_num, page in enumerate(reader.pages):
+            extracted = page.extract_text()
+            if extracted and extracted.strip():
+                text += f"\n--- Page {page_num + 1} ---\n" + extracted
+    elif lower.endswith((".txt", ".md", ".csv")):
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+    elif lower.endswith(".docx"):
+        with zipfile.ZipFile(file_path, "r") as z:
+            if "word/document.xml" in z.namelist():
+                xml_data = z.read("word/document.xml")
+                root = ET.fromstring(xml_data)
+                paragraphs = []
+                for elem in root.iter():
+                    if elem.tag.endswith("}p"):
+                        p_text = "".join(t.text for t in elem.iter() if t.tag.endswith("}t") and t.text)
+                        if p_text.strip():
+                            paragraphs.append(p_text.strip())
+                text = "\n\n".join(paragraphs)
+    elif lower.endswith(".pptx"):
+        with zipfile.ZipFile(file_path, "r") as z:
+            slide_names = sorted(
+                n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)
+            )
+            slides_text = []
+            for idx, s_name in enumerate(slide_names, start=1):
+                root = ET.fromstring(z.read(s_name))
+                parts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
+                if parts:
+                    slides_text.append(f"--- Slide {idx} ---\n" + " ".join(parts))
+            text = "\n\n".join(slides_text)
+    else:
+        try:
+            reader = PdfReader(file_path)
+            for page in reader.pages:
+                text += (page.extract_text() or "") + "\n"
+        except Exception:
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+
+    return text
+
+
+def _index_file_into_active_rag(file_id: str) -> Dict[str, Any]:
+    """Load an uploaded document from MongoDB/disk, chunk it, and index into FAISS."""
+    doc = uploads_collection.find_one({"_id": ObjectId(file_id)})
+    if not doc:
+        raise HTTPException(
+            status_code=404,
+            detail="Selected file does not exist in your repository. Please upload it first."
+        )
+
+    file_path = doc.get("filePath")
+    file_name = doc.get("fileName", os.path.basename(file_path or "Document.pdf"))
+
+    if not file_path or not os.path.exists(file_path):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Physical file for '{file_name}' not found on server disk."
+        )
+
+    text = _extract_text_from_file(file_path)
+    if not text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract readable text from document. Ensure it is not an image-only scan."
+        )
+
+    chunks = recursive_semantic_split(text, max_chunk_chars=950, overlap_chars=160)
+    embed_service = EmbeddingService()
+    embeddings = embed_service.encode(chunks)
+    embeddings = np.array(embeddings, dtype=np.float32)
+
+    faiss.normalize_L2(embeddings)
+    dim = embeddings.shape[1]
+
+    faiss_index = faiss.IndexFlatIP(dim)
+    faiss_index.add(embeddings)
+
+    active_rag_state["file_id"] = file_id
+    active_rag_state["file_name"] = file_name
+    active_rag_state["file_path"] = file_path
+    active_rag_state["chunks"] = chunks
+    active_rag_state["index"] = faiss_index
+    active_rag_state["chunk_count"] = len(chunks)
+    active_rag_state["indexed_at"] = datetime.datetime.utcnow().strftime("%H:%M:%S")
+
+    logger.info(f"RAG successfully indexed '{file_name}': {len(chunks)} recursive chunks in IndexFlatIP (dim={dim})")
+    return {
+        "file_id": file_id,
+        "file_name": file_name,
+        "chunk_count": len(chunks),
+    }
+
+
 @rag_router.post("/rag/index-file")
 async def index_uploaded_file_for_rag(file_id: str = Form(...)):
     """
@@ -249,82 +344,13 @@ async def index_uploaded_file_for_rag(file_id: str = Form(...)):
     4. Indexes into FAISS IndexFlatIP for true Cosine Similarity.
     """
     try:
-        doc = uploads_collection.find_one({"_id": ObjectId(file_id)})
-        if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail="Selected file does not exist in your repository. Please upload it first."
-            )
-
-        file_path = doc.get("filePath")
-        file_name = doc.get("fileName", os.path.basename(file_path or "Document.pdf"))
-
-        if not file_path or not os.path.exists(file_path):
-            raise HTTPException(
-                status_code=404,
-                detail=f"Physical file for '{file_name}' not found on server disk."
-            )
-
-        # 1. Read document text
-        text = ""
-        page_indices = []
-        if file_path.lower().endswith(".pdf"):
-            reader = PdfReader(file_path)
-            for page_num, page in enumerate(reader.pages):
-                extracted = page.extract_text()
-                if extracted and extracted.strip():
-                    text += f"\n--- Page {page_num + 1} ---\n" + extracted
-        elif file_path.lower().endswith(".txt"):
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                text = f.read()
-        else:
-            try:
-                reader = PdfReader(file_path)
-                for page in reader.pages:
-                    text += (page.extract_text() or "") + "\n"
-            except Exception:
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    text = f.read()
-
-        if not text.strip():
-            raise HTTPException(
-                status_code=400,
-                detail="Could not extract readable text from document. Ensure it is not an image-only scan."
-            )
-
-        # 2. Recursive Sentence-Aware Semantic Chunking
-        chunks = recursive_semantic_split(text, max_chunk_chars=950, overlap_chars=160)
-
-        # 3. Dense Embedding Generation (all-MiniLM-L6-v2)
-        embed_service = EmbeddingService()
-        embeddings = embed_service.encode(chunks)
-        embeddings = np.array(embeddings, dtype=np.float32)
-
-        # 4. L2 Normalization for exact Cosine Similarity
-        faiss.normalize_L2(embeddings)
-        dim = embeddings.shape[1]
-
-        # 5. Build FAISS IndexFlatIP (Inner Product of normalized vectors = Cosine Similarity)
-        faiss_index = faiss.IndexFlatIP(dim)
-        faiss_index.add(embeddings)
-
-        # 6. Store in active RAG state
-        active_rag_state["file_id"] = file_id
-        active_rag_state["file_name"] = file_name
-        active_rag_state["file_path"] = file_path
-        active_rag_state["chunks"] = chunks
-        active_rag_state["index"] = faiss_index
-        active_rag_state["chunk_count"] = len(chunks)
-        active_rag_state["indexed_at"] = datetime.datetime.utcnow().strftime("%H:%M:%S")
-
-        logger.info(f"RAG successfully indexed '{file_name}': {len(chunks)} recursive chunks in IndexFlatIP (dim={dim})")
-
+        info = _index_file_into_active_rag(file_id)
         return {
             "status": "success",
-            "message": f"Successfully indexed '{file_name}' into vector space with cosine normalization.",
-            "file_id": file_id,
-            "file_name": file_name,
-            "chunk_count": len(chunks)
+            "message": f"Successfully indexed '{info['file_name']}' into vector space with cosine normalization.",
+            "file_id": info["file_id"],
+            "file_name": info["file_name"],
+            "chunk_count": info["chunk_count"],
         }
 
     except HTTPException:
@@ -389,34 +415,28 @@ async def query_rag_document(question: str = Form(...)):
 
         file_name = active_rag_state["file_name"]
 
-        # 3. Clean Synthesis (Groq Llama 3.3 or Extractive Fallback)
-        groq = get_groq_client()
-        if groq:
-            try:
-                system_prompt = (
-                    f"You are an academic university teaching assistant. Answer the student's question clearly, thoroughly, "
-                    f"and accurately based strictly on the excerpts from their uploaded course document: '{file_name}'.\n\n"
-                    f"Guidelines:\n"
-                    f"- Provide a direct, well-structured answer with numbered points or bullet lists where appropriate.\n"
-                    f"- If key definitions, formulas, or acronyms (like Nova, Keystone, BCNF, 3NF, etc.) appear in the text, explain them clearly.\n"
-                    f"- Cite specific concepts mentioned in the excerpts.\n"
-                    f"- If the document excerpt does not contain the answer, state: 'The provided document excerpts do not cover this specific question.'\n\n"
-                    f"--- DOCUMENT EXCERPTS ---\n{context}\n-------------------------"
-                )
-                response = groq.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": q_clean}
-                    ],
-                    max_tokens=600,
-                    temperature=0.2
-                )
-                answer_text = response.choices[0].message.content
-            except Exception as groq_err:
-                logger.warning(f"Groq API call failed: {groq_err}. Using structured extractive synthesis fallback.")
-                answer_text = synthesize_extractive_fallback(q_clean, retrieved_chunks, file_name)
-        else:
+        # 3. Clean Synthesis (Free local Ollama / configured LLM or Extractive Fallback)
+        system_prompt = (
+            f"You are an academic university teaching assistant. Answer the student's question clearly, thoroughly, "
+            f"and accurately based strictly on the excerpts from their uploaded course document: '{file_name}'.\n\n"
+            f"Guidelines:\n"
+            f"- Provide a direct, well-structured answer with numbered points or bullet lists where appropriate.\n"
+            f"- If key definitions, formulas, or acronyms (like Nova, Keystone, BCNF, 3NF, etc.) appear in the text, explain them clearly.\n"
+            f"- Cite specific concepts mentioned in the excerpts.\n"
+            f"- If the document excerpt does not contain the answer, state: 'The provided document excerpts do not cover this specific question.'\n\n"
+            f"--- DOCUMENT EXCERPTS ---\n{context}\n-------------------------"
+        )
+        try:
+            answer_text, _, _ = llm_service.chat_completion(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": q_clean},
+                ],
+                max_tokens=600,
+                temperature=0.2,
+            )
+        except Exception as llm_err:
+            logger.warning(f"LLM synthesis unavailable ({llm_err}). Using structured extractive synthesis fallback.")
             answer_text = synthesize_extractive_fallback(q_clean, retrieved_chunks, file_name)
 
         return {
@@ -434,3 +454,231 @@ async def query_rag_document(question: str = Form(...)):
             "has_context": False,
             "context": ""
         }
+
+
+def _normalize_quiz_items(raw_items: Any, default_topic: str) -> List[Dict[str, Any]]:
+    """Validate and normalize LLM-generated MCQ objects."""
+    if not isinstance(raw_items, list):
+        return []
+
+    cleaned: List[Dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        q_text = str(item.get("question", "")).strip()
+        options = item.get("options")
+        if not q_text or not isinstance(options, list) or len(options) < 4:
+            continue
+        opts = [str(o).strip() for o in options[:4]]
+        if any(not o for o in opts):
+            continue
+        try:
+            c_idx = int(item.get("correctIndex", 0))
+        except (TypeError, ValueError):
+            c_idx = 0
+        if c_idx < 0 or c_idx > 3:
+            c_idx = 0
+
+        cleaned.append({
+            "question": q_text,
+            "options": opts,
+            "correctIndex": c_idx,
+            "explanation": str(item.get("explanation", "Derived directly from the uploaded syllabus excerpts.")).strip(),
+            "topic": str(item.get("topic", default_topic)).strip() or default_topic,
+        })
+    return cleaned
+
+
+def _build_extractive_rag_quiz(chunks: List[str], num_questions: int, default_topic: str) -> List[Dict[str, Any]]:
+    """
+    Deterministic extractive MCQ generator from syllabus chunks when Groq LLM is offline.
+    """
+    candidate_sentences: List[str] = []
+    keyword_pool: List[str] = []
+
+    for chunk in chunks:
+        for s in re.split(r'(?<=[.!?])\s+', chunk.replace("\n", " ")):
+            s_clean = re.sub(r'\s+', ' ', s).strip()
+            if 45 <= len(s_clean) <= 210 and not s_clean.startswith("---"):
+                candidate_sentences.append(s_clean)
+                words = re.findall(r'\b[A-Za-z][A-Za-z0-9_-]{4,}\b', s_clean)
+                keyword_pool.extend(words)
+
+    unique_keywords = list(dict.fromkeys(k for k in keyword_pool if k.lower() not in {
+        "which", "where", "there", "their", "these", "those", "about", "between", "through", "during", "using"
+    }))
+
+    questions: List[Dict[str, Any]] = []
+    used_sentences = set()
+
+    for sent in candidate_sentences:
+        if len(questions) >= num_questions:
+            break
+        if sent in used_sentences:
+            continue
+
+        terms = [t for t in re.findall(r'\b[A-Za-z][A-Za-z0-9_-]{4,}\b', sent) if t in unique_keywords]
+        if not terms:
+            continue
+
+        answer_term = max(terms, key=len)
+        blanked = re.sub(rf'\b{re.escape(answer_term)}\b', '________', sent, count=1)
+        if blanked == sent:
+            continue
+
+        distractors = [k for k in unique_keywords if k.lower() != answer_term.lower()]
+        if len(distractors) < 3:
+            distractors.extend(["Abstraction", "Synchronization", "Encapsulation", "Normalization"])
+        sampled_distractors = random.sample(distractors[:25], k=min(3, len(distractors)))
+        while len(sampled_distractors) < 3:
+            sampled_distractors.append(f"Concept {len(sampled_distractors) + 1}")
+
+        options = [answer_term] + sampled_distractors
+        random.shuffle(options)
+        correct_idx = options.index(answer_term)
+
+        used_sentences.add(sent)
+        questions.append({
+            "question": f"According to your syllabus, complete the statement: \"{blanked}\"",
+            "options": options,
+            "correctIndex": correct_idx,
+            "explanation": f"Syllabus excerpt: {sent}",
+            "topic": default_topic,
+        })
+
+    return questions
+
+
+@rag_router.post("/rag/generate-quiz")
+async def generate_rag_quiz(
+    file_id: Optional[str] = Form(None),
+    focus_topic: str = Form(""),
+    difficulty: str = Form("Standard University Assessment"),
+    num_questions: int = Form(5),
+):
+    """
+    Generate an exam quiz grounded in an uploaded syllabus document via FAISS RAG + Groq LLM.
+    """
+    num_q = max(3, min(10, int(num_questions or 5)))
+
+    try:
+        if file_id and file_id.strip():
+            if str(active_rag_state.get("file_id")) != file_id.strip() or active_rag_state.get("index") is None:
+                _index_file_into_active_rag(file_id.strip())
+        elif active_rag_state.get("index") is None or not active_rag_state.get("chunks"):
+            raise HTTPException(
+                status_code=400,
+                detail="No syllabus document provided or loaded. Please upload or select a syllabus file first."
+            )
+
+        chunks: List[str] = active_rag_state["chunks"]
+        file_name: str = active_rag_state["file_name"] or "Uploaded Syllabus"
+        active_id: str = active_rag_state["file_id"] or ""
+        topic_clean = focus_topic.strip()
+
+        # Retrieve relevant RAG excerpts
+        retrieved_chunks: List[str] = []
+        if topic_clean:
+            embed_service = EmbeddingService()
+            q_vec = embed_service.encode(topic_clean)
+            q_arr = np.array([q_vec], dtype=np.float32)
+            faiss.normalize_L2(q_arr)
+
+            k_search = min(6, len(chunks))
+            cos_scores, indices = active_rag_state["index"].search(q_arr, k=k_search)
+            q_keywords = [w.lower() for w in re.findall(r'\b[a-zA-Z0-9_-]{3,}\b', topic_clean)]
+            ranked: List[Tuple[float, str]] = []
+            for idx, sim in zip(indices[0], cos_scores[0]):
+                if idx < len(chunks):
+                    c_text = chunks[idx]
+                    c_lower = c_text.lower()
+                    matches = sum(1 for kw in q_keywords if kw in c_lower)
+                    lex = (matches / len(q_keywords)) if q_keywords else 0.0
+                    ranked.append((0.75 * float(sim) + 0.25 * float(lex), c_text))
+            ranked.sort(key=lambda x: x[0], reverse=True)
+            retrieved_chunks = [r[1] for r in ranked]
+        else:
+            # Spread across the syllabus + semantic probe for key academic concepts
+            max_ctx = min(8, len(chunks))
+            if len(chunks) <= max_ctx:
+                retrieved_chunks = list(chunks)
+            else:
+                step = len(chunks) / max_ctx
+                sampled_indices = sorted({min(len(chunks) - 1, int(i * step)) for i in range(max_ctx)})
+                retrieved_chunks = [chunks[i] for i in sampled_indices]
+
+        context = "\n\n---\n\n".join(retrieved_chunks)[:9000]
+        default_topic = topic_clean or os.path.splitext(file_name)[0]
+
+        questions: List[Dict[str, Any]] = []
+        source_mode = "extractive_rag"
+
+        focus_clause = f"Focus specifically on: '{topic_clean}'." if topic_clean else "Cover diverse key topics across the provided syllabus excerpts."
+        prompt = (
+            f"You are an expert university examiner. Generate a JSON object containing a \"questions\" array of exactly {num_q} rigorous multiple-choice questions "
+            f"strictly grounded in the uploaded syllabus '{file_name}'.\n"
+            f"Difficulty level: {difficulty}.\n"
+            f"{focus_clause}\n\n"
+            f"Return valid JSON in this exact shape:\n"
+            f'{{"questions": [{{"question": "...", "options": ["...", "...", "...", "..."], "correctIndex": 0, "explanation": "...", "topic": "..."}}]}}\n\n'
+            f"Rules:\n"
+            f'- "options" must have exactly 4 distinct answer strings\n'
+            f'- "correctIndex" must be an integer 0, 1, 2, or 3\n'
+            f"--- SYLLABUS EXCERPTS ---\n{context}\n-------------------------"
+        )
+        try:
+            raw_text, provider_used, _ = llm_service.chat_completion(
+                messages=[
+                    {"role": "system", "content": "Output valid JSON only with a top-level 'questions' array."},
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=1800,
+                temperature=0.3,
+                response_format="json",
+            )
+            parsed_items = None
+            raw_clean = (raw_text or "").strip()
+            try:
+                decoded = json.loads(raw_clean)
+                if isinstance(decoded, dict) and isinstance(decoded.get("questions"), list):
+                    parsed_items = decoded["questions"]
+                elif isinstance(decoded, list):
+                    parsed_items = decoded
+            except Exception:
+                match = re.search(r'\[[\s\S]*\]', raw_clean)
+                if match:
+                    parsed_items = json.loads(match.group(0))
+
+            if parsed_items:
+                questions = _normalize_quiz_items(parsed_items, default_topic)
+                if questions:
+                    source_mode = f"{provider_used}_rag"
+        except Exception as llm_err:
+            logger.warning(f"LLM RAG quiz generation unavailable ({llm_err}), using extractive RAG fallback.")
+
+        if not questions:
+            questions = _build_extractive_rag_quiz(retrieved_chunks, num_q, default_topic)
+            source_mode = "extractive_rag"
+
+        if not questions:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not extract enough structured concepts from this file to build a quiz. Please try another syllabus document."
+            )
+
+        return {
+            "status": "success",
+            "file_id": active_id,
+            "file_name": file_name,
+            "chunk_count": len(chunks),
+            "retrieved_chunks": len(retrieved_chunks),
+            "focus_topic": topic_clean,
+            "source_mode": source_mode,
+            "questions": questions[:num_q],
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating RAG quiz: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to generate syllabus quiz: {str(e)}")

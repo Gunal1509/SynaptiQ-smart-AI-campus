@@ -10,6 +10,7 @@ const Uploads = () => {
   const [userId, setUserId] = useState(email);
   const [fileType, setFileType] = useState('pdf');
   const [file, setFile] = useState(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState([]);
   const [fetchingFiles, setFetchingFiles] = useState(true);
@@ -35,6 +36,7 @@ const Uploads = () => {
 
   const handleFileDrop = (e) => {
     e.preventDefault();
+    setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const selected = e.dataTransfer.files[0];
       setFile(selected);
@@ -157,13 +159,17 @@ const Uploads = () => {
               <form onSubmit={handleSubmit}>
                 {/* Drag and Drop Zone */}
                 <div
-                  className="border border-2 border-dashed rounded-4 p-5 text-center mb-4 transition-all"
+                  className="dropzone-area border border-2 border-dashed rounded-4 p-4 p-md-5 text-center mb-4"
                   style={{
-                    backgroundColor: file ? '#f0fdf4' : '#f8fafc',
-                    borderColor: file ? '#86efac' : '#cbd5e1',
+                    backgroundColor: file ? '#f0fdf4' : isDragging ? '#eff6ff' : '#f8fafc',
+                    borderColor: file ? '#86efac' : isDragging ? '#2563eb' : '#cbd5e1',
                     cursor: 'pointer',
                   }}
-                  onDragOver={(e) => e.preventDefault()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
                   onDrop={handleFileDrop}
                   onClick={() => document.getElementById('fileInput').click()}
                 >

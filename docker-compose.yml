@@ -64,6 +64,9 @@ services:
     environment:
       MONGODB_URI: mongodb://synaptiq-mongodb:27017/
       MONGODB_DB: ai_campus
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       CUSTOM_EMBEDDING_MODEL: ${CUSTOM_EMBEDDING_MODEL:-}

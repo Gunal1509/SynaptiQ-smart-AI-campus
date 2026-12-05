@@ -4,15 +4,26 @@ import { pythonApi } from '../services/api';
 
 function AIAssisstant() {
   const [question, setQuestion] = useState('');
+  const [llmStatus, setLlmStatus] = useState({ provider: 'ollama', model: 'llama3.2', online: true });
   const [messages, setMessages] = useState([
     {
       sender: 'ai',
-      text: 'Hello! I am your CampusCopilot AI assistant powered by Groq Llama-3.3. How can I assist you with your courses, concepts, or assignments today?',
+      text: 'Hello! I am your CampusCopilot AI assistant powered by your free local Ollama model. How can I assist you with your courses, concepts, or assignments today?',
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    pythonApi.get('/llm/status')
+      .then((res) => {
+        if (res.data) {
+          setLlmStatus(res.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -63,7 +74,7 @@ function AIAssisstant() {
       console.error(error);
       const errorMessage = {
         sender: 'ai',
-        text: 'Sorry, I encountered an issue connecting to the AI backend. Please verify your Python FastAPI server is running with a valid GROQ_API_KEY.',
+        text: 'Sorry, I encountered an issue connecting to the AI backend. Please verify your Python FastAPI server and local Ollama service are running.',
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         isError: true,
       };
@@ -75,12 +86,12 @@ function AIAssisstant() {
 
   return (
     <Layout>
-      <div className="container-fluid p-0 d-flex flex-column" style={{ height: 'calc(100vh - 150px)' }}>
+      <div className="container-fluid p-0 d-flex flex-column" style={{ minHeight: '520px', height: 'calc(100vh - 145px)' }}>
         {/* Chat Header Bar */}
         <div className="card border rounded-4 bg-white p-3 shadow-sm mb-3 d-flex flex-row justify-content-between align-items-center">
           <div className="d-flex align-items-center gap-3">
             <div
-              className="rounded-3 d-flex align-items-center justify-content-center text-white"
+              className="rounded-3 d-flex align-items-center justify-content-center text-white shadow-xs"
               style={{ width: '42px', height: '42px', backgroundColor: '#6366f1' }}
             >
               <i className="bi bi-robot fs-5"></i>
@@ -88,8 +99,12 @@ function AIAssisstant() {
             <div>
               <h6 className="fw-bold text-dark mb-0">Campus AI Copilot</h6>
               <div className="d-flex align-items-center gap-2">
-                <span className="p-1 bg-success rounded-circle"></span>
-                <small className="text-muted" style={{ fontSize: '0.75rem' }}>Llama-3.3 70B Versatile • Online</small>
+                <span className={`p-1 rounded-circle ${llmStatus.online ? 'bg-success' : 'bg-warning'}`}></span>
+                <small className="text-muted" style={{ fontSize: '0.75rem' }}>
+                  {llmStatus.provider === 'ollama'
+                    ? `Ollama (${llmStatus.model || 'llama3.2'}) • ${llmStatus.online ? 'Free Local' : 'Not Running'}`
+                    : `${llmStatus.model || 'LLM'} • ${llmStatus.online ? 'Online' : 'Offline'}`}
+                </small>
               </div>
             </div>
           </div>
@@ -105,11 +120,11 @@ function AIAssisstant() {
         </div>
 
         {/* Chat History Container */}
-        <div className="card border rounded-4 bg-white p-4 shadow-sm flex-grow-1 overflow-auto mb-3">
+        <div className="card border rounded-4 bg-white p-3 p-md-4 shadow-sm flex-grow-1 overflow-auto mb-3">
           {messages.length === 1 && (
-            <div className="text-center py-4">
+            <div className="text-center py-4 fade-slide-up">
               <div
-                className="rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3"
+                className="rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3 shadow-xs"
                 style={{ width: '64px', height: '64px', backgroundColor: '#eef2ff', color: '#6366f1' }}
               >
                 <i className="bi bi-stars fs-2"></i>
@@ -123,11 +138,11 @@ function AIAssisstant() {
                 {quickPrompts.map((prompt, i) => (
                   <div className="col-md-6" key={i}>
                     <button
-                      className="btn btn-outline-light text-dark border text-start w-100 p-3 rounded-3 small h-100 hover-bg-light"
+                      className="btn btn-light text-dark border text-start w-100 p-3 rounded-3 small h-100 hover-bg-light shadow-xs d-flex align-items-start gap-2"
                       onClick={() => handleAsk(prompt)}
                     >
-                      <i className="bi bi-lightbulb me-2 text-primary"></i>
-                      {prompt}
+                      <i className="bi bi-lightbulb text-primary mt-1 flex-shrink-0"></i>
+                      <span className="leading-relaxed">{prompt}</span>
                     </button>
                   </div>
                 ))}
@@ -139,11 +154,11 @@ function AIAssisstant() {
             {messages.map((msg, index) => (
               <div
                 key={index}
-                className={`d-flex gap-2 ${msg.sender === 'user' ? 'justify-content-end' : 'justify-content-start'}`}
+                className={`d-flex gap-2 fade-slide-up ${msg.sender === 'user' ? 'justify-content-end' : 'justify-content-start'}`}
               >
                 {msg.sender === 'ai' && (
                   <div
-                    className="rounded-circle d-flex align-items-center justify-content-center text-white flex-shrink-0 mt-1"
+                    className="rounded-circle d-flex align-items-center justify-content-center text-white flex-shrink-0 mt-1 shadow-xs"
                     style={{ width: '32px', height: '32px', backgroundColor: '#6366f1' }}
                   >
                     <i className="bi bi-robot" style={{ fontSize: '0.85rem' }}></i>
@@ -151,7 +166,7 @@ function AIAssisstant() {
                 )}
 
                 <div
-                  className={`p-3 rounded-4 ${
+                  className={`p-3 rounded-4 shadow-xs ${
                     msg.sender === 'user'
                       ? 'bg-primary text-white'
                       : msg.isError
