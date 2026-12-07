@@ -8,6 +8,7 @@ COPY package*.json ./
 RUN npm install --omit=dev
 
 # Copy application code
+COPY db.js .
 COPY server.js .
 COPY setup_admin_tables.js .
 

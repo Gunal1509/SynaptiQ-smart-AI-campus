@@ -12,18 +12,20 @@ services:
         value: production
       - key: JWT_SECRET
         generateValue: true
+      - key: DATABASE_URL
+        sync: false
       - key: MYSQL_HOST
-        sync: false
+        value: ""
       - key: MYSQL_PORT
-        value: "4000"
+        value: "3306"
       - key: MYSQL_USER
-        sync: false
+        value: "root"
       - key: MYSQL_PASSWORD
-        sync: false
+        value: ""
       - key: MYSQL_DATABASE
         value: campus
       - key: MYSQL_SSL
-        value: "true"
+        value: "false"
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB
@@ -33,7 +35,7 @@ services:
       - key: ADMIN_SEED_PASSWORD
         sync: false
       - key: CORS_ORIGINS
-        value: http://localhost
+        value: https://synaptiq-ai-campus.vercel.app,http://localhost
 
   - type: web
     name: synaptiq-fastapi
@@ -76,4 +78,4 @@ services:
       - key: YOUTUBE_API_KEY
         value: ""
       - key: CORS_ORIGINS
-        value: http://localhost
+        value: https://synaptiq-ai-campus.vercel.app,http://localhost
