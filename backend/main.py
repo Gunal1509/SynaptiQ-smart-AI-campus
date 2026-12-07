@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, sta
 from fastapi.middleware.cors import CORSMiddleware
 
 from routes.recommendation_routes import recommendation_router
-from routes.rag_routes import rag_router
+from routes.rag_routes import rag_router, _extract_text_from_file
 from services.auth_service import get_current_user
 from services.db_service import get_mongo_database
 from services.llm_service import llm_service
@@ -83,6 +83,11 @@ def ask(
             "model": model,
         }
     except Exception as exc:
+        if llm_service.provider == "groq":
+            return {
+                "answer": f"Cloud AI service could not respond ({exc}). Please verify GROQ_API_KEY and GROQ_MODEL.",
+                "offline": True,
+            }
         return {
             "answer": (
                 f"Free local Ollama model is not ready yet ({exc}).\n\n"
@@ -117,8 +122,9 @@ def upload(
 
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
     unique_name = f"{uuid.uuid4().hex[:12]}_{safe_name}"
-    os.makedirs("uploads", exist_ok=True)
-    file_path = os.path.join("uploads", unique_name)
+    upload_dir = os.getenv("UPLOAD_DIR", "/tmp/uploads" if os.getenv("VERCEL") else "uploads")
+    os.makedirs(upload_dir, exist_ok=True)
+    file_path = os.path.join(upload_dir, unique_name)
 
     total_bytes = 0
     try:
@@ -146,6 +152,12 @@ def upload(
             detail=f"Failed to store uploaded file: {exc}",
         )
 
+    extracted_text = ""
+    try:
+        extracted_text = (_extract_text_from_file(file_path) or "").strip()[:4000000]
+    except Exception:
+        extracted_text = ""
+
     owner_email = current_user["email"]
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
 
@@ -157,6 +169,7 @@ def upload(
             "fileType": (fileType or ext.lstrip(".")).strip().lower(),
             "filePath": file_path,
             "fileSize": total_bytes,
+            "extractedText": extracted_text,
             "uploadedAt": now_iso,
         })
     except Exception as exc:

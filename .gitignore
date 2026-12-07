@@ -118,3 +118,7 @@ logs/
 # Kubernetes — never commit real secrets
 # -----------------------------------------------------------------------------
 k8s/secrets.yaml
+.neon
+
+.vercel
+.env*.local

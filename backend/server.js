@@ -51,23 +51,31 @@ const promiseDb = {
     query: (sql, params = []) => db.query(sql, params),
 };
 
-db.initDatabase({
-    bcrypt,
-    primaryAdminEmail: PRIMARY_ADMIN_EMAIL,
-    adminSeedPassword: process.env.ADMIN_SEED_PASSWORD,
-    adminSeedName: process.env.ADMIN_SEED_NAME || 'Campus Admin',
-});
-
 // MongoDB Connection for Admin Data Viewer and File Stats
 const mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/";
 const mongoClient = new MongoClient(mongoUri);
 let mongoDb = null;
 
-mongoClient.connect().then(() => {
-    mongoDb = mongoClient.db(process.env.MONGODB_DB || "ai_campus");
-    console.log("Connected to MongoDB for Admin data services");
-}).catch(err => {
-    console.warn("MongoDB connection warning in server.js:", err.message);
+const readyPromise = Promise.all([
+    db.initDatabase({
+        bcrypt,
+        primaryAdminEmail: PRIMARY_ADMIN_EMAIL,
+        adminSeedPassword: process.env.ADMIN_SEED_PASSWORD,
+        adminSeedName: process.env.ADMIN_SEED_NAME || 'Campus Admin',
+    }).catch((err) => {
+        console.warn('Database init warning in server.js:', err.message);
+    }),
+    mongoClient.connect().then(() => {
+        mongoDb = mongoClient.db(process.env.MONGODB_DB || "ai_campus");
+        console.log("Connected to MongoDB for Admin data services");
+    }).catch((err) => {
+        console.warn("MongoDB connection warning in server.js:", err.message);
+    }),
+]);
+
+app.use(async (req, res, next) => {
+    await readyPromise;
+    next();
 });
 
 // Helper: Extract client IP & User-Agent
@@ -1243,6 +1251,10 @@ app.delete('/admin/issues/:id', authenticateToken, requireAdmin, async (req, res
     }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on port ${PORT}`);
-});
+if (require.main === module) {
+    app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Server running on port ${PORT}`);
+    });
+}
+
+module.exports = app;

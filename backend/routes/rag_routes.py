@@ -11,7 +11,10 @@ from typing import Optional, List, Dict, Any, Tuple
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Form, HTTPException, status, Query
 import numpy as np
-import faiss
+try:
+    import faiss
+except ImportError:
+    faiss = None
 from pypdf import PdfReader
 from dotenv import load_dotenv
 
@@ -35,6 +38,31 @@ _rag_lock = threading.Lock()
 _rag_index_cache: Dict[str, Dict[str, Any]] = {}
 _active_file_by_user: Dict[str, str] = {}
 _file_generations: Dict[str, int] = {}
+
+
+def _normalize_l2_vectors(arr: np.ndarray) -> np.ndarray:
+    if faiss is not None:
+        faiss.normalize_L2(arr)
+        return arr
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    arr /= norms
+    return arr
+
+
+class _NumpyCosineIndex:
+    """Pure-NumPy cosine similarity index fallback when faiss-cpu is omitted (e.g. serverless)."""
+    def __init__(self, embeddings: np.ndarray) -> None:
+        self._vectors = embeddings
+
+    def search(self, query_arr: np.ndarray, k: int) -> Tuple[np.ndarray, np.ndarray]:
+        sims = (self._vectors @ query_arr[0]).astype(np.float32)
+        top_k = min(k, len(sims))
+        if top_k <= 0:
+            return np.zeros((1, 0), dtype=np.float32), np.zeros((1, 0), dtype=np.int64)
+        idx = np.argsort(-sims)[:top_k]
+        scores = sims[idx]
+        return scores.reshape(1, -1), idx.reshape(1, -1)
 
 
 def recursive_semantic_split(text: str, max_chunk_chars: int = 950, overlap_chars: int = 160) -> List[str]:
@@ -174,6 +202,10 @@ def list_uploaded_files(
 
     with _rag_lock:
         user_active_id = _active_file_by_user.get(current_user["email"])
+    if not user_active_id:
+        active_doc = uploads_collection.find_one({"email": current_user["email"], "ragActive": True}, {"_id": 1})
+        if active_doc:
+            user_active_id = str(active_doc["_id"])
 
     try:
         cursor = uploads_collection.find(query).sort("_id", -1)
@@ -251,6 +283,17 @@ def get_active_rag_document(current_user: Dict[str, Any] = Depends(get_current_u
         entry = _rag_index_cache.get(active_id) if active_id else None
 
     if not entry:
+        active_doc = uploads_collection.find_one({"email": current_user["email"], "ragActive": True})
+        if active_doc:
+            return {
+                "has_active_file": True,
+                "file": {
+                    "file_id": str(active_doc["_id"]),
+                    "file_name": active_doc.get("fileName", "Document"),
+                    "chunk_count": active_doc.get("chunkCount", 0),
+                    "indexed_at": active_doc.get("indexedAt", ""),
+                },
+            }
         return {"has_active_file": False, "file": None}
 
     return {
@@ -336,14 +379,18 @@ def _index_file_into_rag(file_id: str, current_user: Dict[str, Any]) -> Dict[str
     file_path = doc.get("filePath")
     file_name = doc.get("fileName", os.path.basename(file_path or "Document.pdf"))
 
-    if not file_path or not os.path.exists(file_path):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Physical file for '{file_name}' not found on server disk."
-        )
+    text = (doc.get("extractedText") or "").strip()
+    if not text:
+        if not file_path or not os.path.exists(file_path):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Document text for '{file_name}' is unavailable. Please re-upload the file."
+            )
+        text = (_extract_text_from_file(file_path) or "").strip()
+        if text:
+            uploads_collection.update_one({"_id": oid}, {"$set": {"extractedText": text[:4000000]}})
 
-    text = _extract_text_from_file(file_path)
-    if not text.strip():
+    if not text:
         raise HTTPException(
             status_code=400,
             detail="Could not extract readable text from document. Ensure it is not an image-only scan."
@@ -354,12 +401,16 @@ def _index_file_into_rag(file_id: str, current_user: Dict[str, Any]) -> Dict[str
     embeddings = embed_service.encode(chunks)
     embeddings = np.array(embeddings, dtype=np.float32)
 
-    faiss.normalize_L2(embeddings)
+    _normalize_l2_vectors(embeddings)
     dim = embeddings.shape[1]
 
-    faiss_index = faiss.IndexFlatIP(dim)
-    faiss_index.add(embeddings)
+    if faiss is not None:
+        faiss_index = faiss.IndexFlatIP(dim)
+        faiss_index.add(embeddings)
+    else:
+        faiss_index = _NumpyCosineIndex(embeddings)
 
+    indexed_at = datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S UTC")
     entry = {
         "file_id": file_id_str,
         "file_name": file_name,
@@ -368,7 +419,7 @@ def _index_file_into_rag(file_id: str, current_user: Dict[str, Any]) -> Dict[str
         "chunks": chunks,
         "index": faiss_index,
         "chunk_count": len(chunks),
-        "indexed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S UTC"),
+        "indexed_at": indexed_at,
     }
 
     # Re-verify document was not deleted while embeddings were building
@@ -385,6 +436,12 @@ def _index_file_into_rag(file_id: str, current_user: Dict[str, Any]) -> Dict[str
             _rag_index_cache.pop(oldest_key, None)
         _rag_index_cache[file_id_str] = entry
         _active_file_by_user[current_user["email"]] = file_id_str
+
+    uploads_collection.update_many({"email": current_user["email"]}, {"$unset": {"ragActive": ""}})
+    uploads_collection.update_one(
+        {"_id": oid},
+        {"$set": {"ragActive": True, "chunkCount": len(chunks), "indexedAt": indexed_at}},
+    )
 
     logger.info(f"RAG successfully indexed '{file_name}': {len(chunks)} recursive chunks in IndexFlatIP (dim={dim})")
     return entry
@@ -429,6 +486,11 @@ def _resolve_user_rag_entry(file_id: Optional[str], current_user: Dict[str, Any]
 
     if entry is not None:
         return entry
+
+    if not active_id:
+        active_doc = uploads_collection.find_one({"email": current_user["email"], "ragActive": True}, {"_id": 1})
+        if active_doc:
+            active_id = str(active_doc["_id"])
 
     # Reload retained active file ID after LRU cache eviction
     if active_id:
@@ -479,7 +541,7 @@ def query_rag_document(
         embed_service = EmbeddingService()
         q_vec = embed_service.encode(q_clean)
         q_arr = np.array([q_vec], dtype=np.float32)
-        faiss.normalize_L2(q_arr)
+        _normalize_l2_vectors(q_arr)
 
         # 1. Cosine search for Top-5 passages
         k_search = min(5, len(chunks))
@@ -674,7 +736,7 @@ def generate_rag_quiz(
             embed_service = EmbeddingService()
             q_vec = embed_service.encode(topic_clean)
             q_arr = np.array([q_vec], dtype=np.float32)
-            faiss.normalize_L2(q_arr)
+            _normalize_l2_vectors(q_arr)
 
             k_search = min(6, len(chunks))
             cos_scores, indices = faiss_index.search(q_arr, k=k_search)

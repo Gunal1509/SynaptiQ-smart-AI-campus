@@ -1,0 +1,21 @@
+{
+  "buildCommand": "cd frontend && npm install && npm run build",
+  "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/node.js": {
+      "maxDuration": 60,
+      "includeFiles": "backend/{db.js,server.js}"
+    },
+    "api/py.py": {
+      "maxDuration": 60,
+      "includeFiles": "backend/{main.py,routes/**,services/**,models/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/node", "destination": "/api/node" },
+    { "source": "/api/node/(.*)", "destination": "/api/node?__path=$1" },
+    { "source": "/api/py", "destination": "/api/py" },
+    { "source": "/api/py/(.*)", "destination": "/api/py?__path=$1" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

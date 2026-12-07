@@ -18,7 +18,7 @@ class LLMService:
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip().rstrip("/")
         self.ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2").strip() or "llama3.2"
         self.ollama_timeout = int(os.getenv("OLLAMA_TIMEOUT", "120"))
-        self.groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+        self.groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
 
     def _get_groq_client(self) -> Optional[Groq]:
         api_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -154,17 +154,36 @@ class LLMService:
         client = self._get_groq_client()
         if not client:
             raise RuntimeError("GROQ_API_KEY is not configured.")
-        kwargs: Dict[str, Any] = {
-            "model": self.groq_model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        if response_format == "json":
-            kwargs["response_format"] = {"type": "json_object"}
-        response = client.chat.completions.create(**kwargs)
-        content = (response.choices[0].message.content or "").strip()
-        return content, self.groq_model
+
+        candidates = []
+        for m in [self.groq_model, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "allam-2-7b"]:
+            if m and m not in candidates:
+                candidates.append(m)
+
+        last_err: Optional[Exception] = None
+        for model_name in candidates:
+            kwargs: Dict[str, Any] = {
+                "model": model_name,
+                "messages": messages,
+                "max_tokens": max(max_tokens, 256),
+                "temperature": temperature,
+            }
+            if response_format == "json":
+                kwargs["response_format"] = {"type": "json_object"}
+            try:
+                response = client.chat.completions.create(**kwargs)
+                content = (response.choices[0].message.content or "").strip()
+                if content:
+                    return content, model_name
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc).lower()
+                if "model_not_found" in msg or "does not exist" in msg or "404" in msg:
+                    logger.warning(f"Groq model '{model_name}' unavailable ({exc}); trying next model.")
+                    continue
+                raise
+
+        raise RuntimeError(f"No configured Groq chat model returned a response ({last_err}).")
 
     def chat_completion(
         self,
