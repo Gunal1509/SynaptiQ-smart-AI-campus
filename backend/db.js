@@ -142,6 +142,8 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
             name VARCHAR(255) NOT NULL,
             email VARCHAR(255) NOT NULL UNIQUE,
             roll_no VARCHAR(100) NULL UNIQUE,
+            user_type VARCHAR(30) DEFAULT 'college_student',
+            college_name VARCHAR(255) NULL,
             password VARCHAR(255) NOT NULL,
             role VARCHAR(20) DEFAULT 'student',
             status VARCHAR(20) DEFAULT 'approved',
@@ -155,6 +157,8 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
             email VARCHAR(255) NOT NULL UNIQUE,
             student_name VARCHAR(255),
             reg_no VARCHAR(100),
+            user_type VARCHAR(30) DEFAULT 'college_student',
+            college_name VARCHAR(255) NULL,
             department VARCHAR(100),
             year VARCHAR(50),
             phone VARCHAR(50),
@@ -175,6 +179,12 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
         )
     `);
     await pgPool.query(`CREATE INDEX IF NOT EXISTS idx_login_email_time ON login_activity (email, login_time)`);
+
+    // Safe additive column migrations for existing PostgreSQL deployments
+    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS user_type VARCHAR(30) DEFAULT 'college_student'`);
+    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS college_name VARCHAR(255) NULL`);
+    await pgPool.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS user_type VARCHAR(30) DEFAULT 'college_student'`);
+    await pgPool.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS college_name VARCHAR(255) NULL`);
 
     await pgPool.query(`
         CREATE TABLE IF NOT EXISTS notifications (
@@ -294,6 +304,8 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
             name VARCHAR(255) NOT NULL,
             email VARCHAR(255) NOT NULL UNIQUE,
             roll_no VARCHAR(100) NULL UNIQUE,
+            user_type VARCHAR(30) DEFAULT 'college_student',
+            college_name VARCHAR(255) NULL,
             password VARCHAR(255) NOT NULL,
             role VARCHAR(20) DEFAULT 'student',
             status VARCHAR(20) DEFAULT 'approved',
@@ -307,6 +319,8 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
             email VARCHAR(255) NOT NULL UNIQUE,
             student_name VARCHAR(255),
             reg_no VARCHAR(100),
+            user_type VARCHAR(30) DEFAULT 'college_student',
+            college_name VARCHAR(255) NULL,
             department VARCHAR(100),
             year VARCHAR(50),
             phone VARCHAR(50),
@@ -366,6 +380,22 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
     const [cols] = await mysqlPromisePool.query("SHOW COLUMNS FROM users LIKE 'roll_no'");
     if (!cols || cols.length === 0) {
         await mysqlPromisePool.query('ALTER TABLE users ADD COLUMN roll_no VARCHAR(100) NULL UNIQUE AFTER email');
+    }
+    const [userTypeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM users LIKE 'user_type'");
+    if (!userTypeCol || userTypeCol.length === 0) {
+        await mysqlPromisePool.query("ALTER TABLE users ADD COLUMN user_type VARCHAR(30) DEFAULT 'college_student' AFTER roll_no");
+    }
+    const [userCollegeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM users LIKE 'college_name'");
+    if (!userCollegeCol || userCollegeCol.length === 0) {
+        await mysqlPromisePool.query('ALTER TABLE users ADD COLUMN college_name VARCHAR(255) NULL AFTER user_type');
+    }
+    const [profTypeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM student_profiles LIKE 'user_type'");
+    if (!profTypeCol || profTypeCol.length === 0) {
+        await mysqlPromisePool.query("ALTER TABLE student_profiles ADD COLUMN user_type VARCHAR(30) DEFAULT 'college_student' AFTER reg_no");
+    }
+    const [profCollegeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM student_profiles LIKE 'college_name'");
+    if (!profCollegeCol || profCollegeCol.length === 0) {
+        await mysqlPromisePool.query('ALTER TABLE student_profiles ADD COLUMN college_name VARCHAR(255) NULL AFTER user_type');
     }
     const [photoCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM student_profiles LIKE 'profile_photo'");
     if (photoCol && photoCol[0] && String(photoCol[0].Type).toLowerCase() !== 'longtext') {

@@ -194,6 +194,11 @@ app.get('/system-status', async (req, res) => {
     }
 });
 
+// Helper: normalize account type between college student and public learner
+function normalizeUserType(val) {
+    return String(val || '').trim().toLowerCase() === 'public' ? 'public' : 'college_student';
+}
+
 // Verify Token Endpoint
 app.get('/verify-token', authenticateToken, (req, res) => {
     return res.status(200).json({ valid: true, user: req.user });
@@ -201,12 +206,18 @@ app.get('/verify-token', authenticateToken, (req, res) => {
 
 // Register / Signup
 app.post('/signup', async (req, res) => {
-    const { name, email, password, roll_no } = req.body;
+    const { name, email, password, roll_no, user_type, college_name } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanRoll = (roll_no || '').trim().toUpperCase() || null;
+    const resolvedType = normalizeUserType(user_type);
+    const cleanCollege = (college_name || '').trim() || null;
+    const cleanRoll = resolvedType === 'public' ? null : ((roll_no || '').trim().toUpperCase() || null);
 
     if (!name || !cleanEmail || !password) {
         return res.status(400).json({ message: 'Name, email, and password are required.' });
+    }
+
+    if (resolvedType === 'college_student' && !cleanCollege) {
+        return res.status(400).json({ message: 'College Name is required when signing up as a College Student.' });
     }
 
     try {
@@ -241,28 +252,44 @@ app.post('/signup', async (req, res) => {
         const role = 'student';
 
         const [result] = await promiseDb.query(
-            'INSERT INTO users (name, email, roll_no, password, role, status) VALUES (?, ?, ?, ?, ?, ?)',
-            [name.trim(), cleanEmail, cleanRoll, securepass, role, status]
+            'INSERT INTO users (name, email, roll_no, user_type, college_name, password, role, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [name.trim(), cleanEmail, cleanRoll, resolvedType, cleanCollege, securepass, role, status]
         );
 
-        if (cleanRoll) {
-            await promiseDb.query(
-                'INSERT IGNORE INTO student_profiles (email, student_name, reg_no) VALUES (?, ?, ?)',
-                [cleanEmail, name.trim(), cleanRoll]
-            );
-        }
+        await promiseDb.query(
+            'INSERT IGNORE INTO student_profiles (email, student_name, reg_no, user_type, college_name) VALUES (?, ?, ?, ?, ?)',
+            [cleanEmail, name.trim(), cleanRoll, resolvedType, cleanCollege]
+        );
 
         if (status === 'pending') {
             return res.status(201).json({
                 message: 'Account registered successfully! Your account is pending administrator approval before you can log in.',
                 requiresApproval: true,
-                user: { id: result.insertId, name: name.trim(), email: cleanEmail, roll_no: cleanRoll, role, status }
+                user: {
+                    id: result.insertId,
+                    name: name.trim(),
+                    email: cleanEmail,
+                    roll_no: cleanRoll,
+                    user_type: resolvedType,
+                    college_name: cleanCollege,
+                    role,
+                    status
+                }
             });
         }
 
         // Auto-approved: issue JWT token
         const token = jwt.sign(
-            { id: result.insertId, email: cleanEmail, roll_no: cleanRoll, name: name.trim(), role, status },
+            {
+                id: result.insertId,
+                email: cleanEmail,
+                roll_no: cleanRoll,
+                user_type: resolvedType,
+                college_name: cleanCollege,
+                name: name.trim(),
+                role,
+                status
+            },
             SECRET_KEY,
             { expiresIn: "24h" }
         );
@@ -270,7 +297,16 @@ app.post('/signup', async (req, res) => {
         return res.status(201).json({
             message: 'User registered successfully',
             token,
-            user: { id: result.insertId, name: name.trim(), email: cleanEmail, roll_no: cleanRoll, role, status }
+            user: {
+                id: result.insertId,
+                name: name.trim(),
+                email: cleanEmail,
+                roll_no: cleanRoll,
+                user_type: resolvedType,
+                college_name: cleanCollege,
+                role,
+                status
+            }
         });
 
     } catch (err) {
@@ -279,18 +315,26 @@ app.post('/signup', async (req, res) => {
     }
 });
 
-// Login (supports Email OR Roll Number + Password, plus Student / College portal separation)
+// Login (supports College Student + College Name, Public User learning sign-in, and College Admin portal)
 app.post('/login', async (req, res) => {
-    const { identifier, email, roll_no, password, portalType = 'student' } = req.body;
+    const { identifier, email, roll_no, password, portalType = 'student', user_type, college_name } = req.body;
     const loginId = (identifier || email || roll_no || '').trim();
+    const requestedType = user_type !== undefined && user_type !== null && String(user_type).trim() !== ''
+        ? normalizeUserType(user_type)
+        : null;
+    const cleanCollegeInput = (college_name || '').trim();
 
     if (!loginId || !password) {
         return res.status(400).json({ message: 'Please provide your email or roll number along with your password.' });
     }
 
+    if (portalType === 'student' && requestedType === 'college_student' && !cleanCollegeInput) {
+        return res.status(400).json({ message: 'Please enter your College Name to sign in as a College Student.' });
+    }
+
     try {
         const [result] = await promiseDb.query(
-            `SELECT u.*, p.reg_no
+            `SELECT u.*, p.reg_no, p.user_type AS profile_user_type, p.college_name AS profile_college_name
              FROM users u
              LEFT JOIN student_profiles p ON u.email = p.email
              WHERE LOWER(u.email) = LOWER(?)
@@ -313,12 +357,45 @@ app.post('/login', async (req, res) => {
             return res.status(401).json({ message: 'Incorrect password. Please try again.' });
         }
 
+        const accountType = user.user_type || user.profile_user_type || 'college_student';
+        let finalCollegeName = (user.college_name || user.profile_college_name || '').trim();
+
         // Enforce College Management Portal access check when logging into the College portal
         if (portalType === 'college' && !['admin', 'college'].includes(user.role)) {
             await recordLoginActivity(user.email, 'college_portal_denied', user.id, req);
             return res.status(403).json({
                 message: 'Access restricted to authorized College Management or Administrator accounts.'
             });
+        }
+
+        // Enforce College Student vs Public User login checks when specified by client
+        if (portalType === 'student' && requestedType === 'college_student') {
+            if (accountType === 'public' && user.role === 'student') {
+                return res.status(403).json({
+                    message: 'This account is registered as a Public User. Please switch to Public User Sign In.'
+                });
+            }
+            if (finalCollegeName && finalCollegeName.toLowerCase() !== cleanCollegeInput.toLowerCase()) {
+                await recordLoginActivity(user.email, 'college_mismatch', user.id, req);
+                return res.status(401).json({
+                    message: 'College name does not match the registered college for this account.'
+                });
+            }
+            if (!finalCollegeName && cleanCollegeInput) {
+                finalCollegeName = cleanCollegeInput;
+                await promiseDb.query('UPDATE users SET college_name = ? WHERE id = ?', [finalCollegeName, user.id]).catch(() => {});
+                await promiseDb.query(
+                    'INSERT IGNORE INTO student_profiles (email, student_name, reg_no, user_type, college_name) VALUES (?, ?, ?, ?, ?)',
+                    [user.email, user.name, user.roll_no || user.reg_no || null, 'college_student', finalCollegeName]
+                ).catch(() => {});
+                await promiseDb.query('UPDATE student_profiles SET college_name = ? WHERE email = ? AND (college_name IS NULL OR college_name = ?)', [finalCollegeName, user.email, '']).catch(() => {});
+            }
+        } else if (portalType === 'student' && requestedType === 'public') {
+            if (accountType === 'college_student' && finalCollegeName && user.role === 'student') {
+                return res.status(403).json({
+                    message: 'This account belongs to a College Student profile. Please use College Student Sign In with your College Name.'
+                });
+            }
         }
 
         // Check Maintenance Mode
@@ -362,6 +439,8 @@ app.post('/login', async (req, res) => {
                 id: user.id,
                 email: user.email,
                 roll_no: resolvedRollNo,
+                user_type: accountType,
+                college_name: finalCollegeName || null,
                 name: user.name,
                 role: user.role || 'student',
                 status: user.status
@@ -377,6 +456,8 @@ app.post('/login', async (req, res) => {
                 id: user.id,
                 email: user.email,
                 roll_no: resolvedRollNo,
+                user_type: accountType,
+                college_name: finalCollegeName || null,
                 name: user.name,
                 role: user.role || 'student',
                 status: user.status
@@ -393,7 +474,7 @@ app.post('/login', async (req, res) => {
 // STUDENT PROFILES
 // ==========================================
 
-// Save or Update Student Profile (Protected)
+// Save or Update Profile (Supports both College Students and Public Users)
 app.post('/profile', authenticateToken, async (req, res) => {
     const {
         student_name,
@@ -401,7 +482,9 @@ app.post('/profile', authenticateToken, async (req, res) => {
         department,
         year,
         phone,
-        profile_photo
+        profile_photo,
+        user_type,
+        college_name
     } = req.body;
 
     const email = req.user.email || req.body.email;
@@ -411,40 +494,87 @@ app.post('/profile', authenticateToken, async (req, res) => {
     }
 
     try {
-        const [rows] = await promiseDb.query('SELECT id FROM student_profiles WHERE email = ?', [email]);
+        const [rows] = await promiseDb.query('SELECT * FROM student_profiles WHERE email = ?', [email]);
+        const [userRows] = await promiseDb.query('SELECT name, roll_no, user_type, college_name FROM users WHERE email = ?', [email]);
+        const existingUser = userRows && userRows[0] ? userRows[0] : {};
+        const existingProfile = rows && rows[0] ? rows[0] : null;
+
+        const cleanType = user_type
+            ? normalizeUserType(user_type)
+            : (existingProfile?.user_type || existingUser.user_type || 'college_student');
+
+        const hasCollegeField = Object.prototype.hasOwnProperty.call(req.body, 'college_name');
+        const cleanCollege = hasCollegeField
+            ? ((college_name || '').trim() || null)
+            : (existingProfile?.college_name || existingUser.college_name || null);
+
+        if (cleanType === 'college_student' && hasCollegeField && !cleanCollege) {
+            return res.status(400).json({ message: 'College Name is required for College Student profiles.' });
+        }
 
         const cleanRoll = (reg_no || '').trim().toUpperCase() || null;
 
-        if (rows && rows.length > 0) {
+        if (existingProfile) {
             const updateQuery = `
                 UPDATE student_profiles
-                SET student_name = ?, reg_no = ?, department = ?, year = ?, phone = ?, profile_photo = COALESCE(NULLIF(?, ''), profile_photo)
+                SET student_name = ?, reg_no = ?, user_type = ?, college_name = ?, department = ?, year = ?, phone = ?, profile_photo = COALESCE(NULLIF(?, ''), profile_photo)
                 WHERE email = ?
             `;
-            await promiseDb.query(updateQuery, [student_name, cleanRoll || reg_no, department, year, phone, profile_photo, email]);
+            await promiseDb.query(updateQuery, [
+                student_name,
+                cleanRoll,
+                cleanType,
+                cleanCollege,
+                department || null,
+                year || null,
+                phone || null,
+                profile_photo,
+                email
+            ]);
         } else {
             const insertQuery = `
                 INSERT INTO student_profiles
-                (email, student_name, reg_no, department, year, phone, profile_photo)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (email, student_name, reg_no, user_type, college_name, department, year, phone, profile_photo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             `;
-            await promiseDb.query(insertQuery, [email, student_name, cleanRoll || reg_no, department, year, phone, profile_photo || '']);
+            await promiseDb.query(insertQuery, [
+                email,
+                student_name,
+                cleanRoll,
+                cleanType,
+                cleanCollege,
+                department || null,
+                year || null,
+                phone || null,
+                profile_photo || ''
+            ]);
         }
 
-        if (cleanRoll) {
-            await promiseDb.query(
-                'UPDATE users SET roll_no = ? WHERE email = ?',
-                [cleanRoll, email]
-            ).catch(() => {});
-        }
-        return res.json({ message: rows && rows.length > 0 ? 'Profile updated successfully' : 'Profile created successfully' });
+        await promiseDb.query(
+            'UPDATE users SET name = COALESCE(NULLIF(?, \'\'), name), roll_no = ?, user_type = ?, college_name = ? WHERE email = ?',
+            [student_name || '', cleanRoll, cleanType, cleanCollege, email]
+        ).catch(() => {});
+
+        return res.json({
+            message: existingProfile ? 'Profile updated successfully' : 'Profile created successfully',
+            profile: {
+                email,
+                student_name: student_name || existingUser.name || '',
+                reg_no: cleanRoll || '',
+                user_type: cleanType,
+                college_name: cleanCollege || '',
+                department: department || '',
+                year: year || '',
+                phone: phone || ''
+            }
+        });
     } catch (err) {
         console.error('Profile error:', err);
         return res.status(500).json({ message: 'Error saving profile' });
     }
 });
 
-// Fetch Student Profile (Protected with ownership check)
+// Fetch User Profile (Protected with ownership check)
 app.get('/profile/:email', authenticateToken, async (req, res) => {
     const email = req.params.email;
     if (email !== req.user.email && req.user.role !== 'admin') {
@@ -452,7 +582,24 @@ app.get('/profile/:email', authenticateToken, async (req, res) => {
     }
 
     try {
-        const [result] = await promiseDb.query('SELECT * FROM student_profiles WHERE email = ?', [email]);
+        const [result] = await promiseDb.query(
+            `SELECT
+                u.email,
+                COALESCE(NULLIF(p.student_name, ''), u.name) AS student_name,
+                COALESCE(NULLIF(p.reg_no, ''), u.roll_no) AS reg_no,
+                COALESCE(NULLIF(p.user_type, ''), u.user_type, 'college_student') AS user_type,
+                COALESCE(NULLIF(p.college_name, ''), u.college_name) AS college_name,
+                p.department,
+                p.year,
+                p.phone,
+                p.profile_photo,
+                p.updated_at
+             FROM users u
+             LEFT JOIN student_profiles p ON u.email = p.email
+             WHERE u.email = ?
+             LIMIT 1`,
+            [email]
+        );
         if (!result || result.length === 0) {
             return res.json({});
         }
@@ -630,7 +777,10 @@ app.get('/admin/users', authenticateToken, requireAdmin, async (req, res) => {
     try {
         let sql = `
             SELECT 
-                u.id, u.name, u.email, u.roll_no, u.role, u.status, u.created_at, u.last_login,
+                u.id, u.name, u.email, u.roll_no,
+                COALESCE(NULLIF(u.user_type, ''), p.user_type, 'college_student') AS user_type,
+                COALESCE(NULLIF(u.college_name, ''), p.college_name) AS college_name,
+                u.role, u.status, u.created_at, u.last_login,
                 p.student_name, p.reg_no, p.department, p.year, p.phone, p.profile_photo
             FROM users u
             LEFT JOIN student_profiles p ON u.email = p.email
@@ -649,9 +799,9 @@ app.get('/admin/users', authenticateToken, requireAdmin, async (req, res) => {
         }
 
         if (search && search.trim()) {
-            sql += ' AND (u.name LIKE ? OR u.email LIKE ? OR p.reg_no LIKE ? OR p.department LIKE ?)';
+            sql += ' AND (u.name LIKE ? OR u.email LIKE ? OR u.college_name LIKE ? OR p.college_name LIKE ? OR p.reg_no LIKE ? OR p.department LIKE ?)';
             const q = `%${search.trim()}%`;
-            params.push(q, q, q, q);
+            params.push(q, q, q, q, q, q);
         }
 
         sql += ' ORDER BY u.created_at DESC';

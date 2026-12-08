@@ -422,6 +422,7 @@ function AdminPortal() {
       (u.name && u.name.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.email && u.email.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.roll_no && u.roll_no.toLowerCase().includes(userSearch.toLowerCase())) ||
+      (u.college_name && u.college_name.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.department && u.department.toLowerCase().includes(userSearch.toLowerCase())) ||
       (u.reg_no && u.reg_no.toLowerCase().includes(userSearch.toLowerCase()));
 
@@ -969,10 +970,14 @@ function AdminPortal() {
                         </div>
                       </td>
                       <td className="small">
-                        {u.department ? (
+                        {u.college_name || u.department || u.user_type === 'public' ? (
                           <div>
-                            <span className="fw-medium text-dark">{u.department}</span>
-                            <div className="text-muted">{u.year || ''} {u.reg_no ? `• Reg: ${u.reg_no}` : ''}</div>
+                            <span className="fw-medium text-dark">
+                              {u.college_name || (u.user_type === 'public' ? 'Public User' : u.department)}
+                            </span>
+                            <div className="text-muted">
+                              {[u.department, u.year, u.reg_no ? `Reg: ${u.reg_no}` : ''].filter(Boolean).join(' • ') || (u.user_type === 'public' ? 'Open Learning Profile' : '')}
+                            </div>
                           </div>
                         ) : (
                           <span className="text-muted fst-italic">No profile set</span>

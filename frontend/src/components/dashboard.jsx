@@ -182,9 +182,11 @@ function Dashboard() {
                   <i className="bi bi-mortarboard small"></i>
                 </span>
               </div>
-              <div className="h5 fw-bold text-dark mb-1">{profile?.year || '1st Year'}</div>
+              <div className="h5 fw-bold text-dark mb-1">
+                {profile?.year || (profile?.user_type === 'public' ? 'Public Learner' : '1st Year')}
+              </div>
               <small className="text-success fw-medium d-inline-flex align-items-center gap-1">
-                <i className="bi bi-check2"></i> Enrolled
+                <i className="bi bi-check2"></i> {profile?.user_type === 'public' ? 'Open Learning' : 'Enrolled'}
               </small>
             </div>
           </div>
@@ -192,13 +194,19 @@ function Dashboard() {
           <div className="col-6 col-md-3">
             <div className="card card-elevated rounded-4 p-3 p-md-4 h-100">
               <div className="d-flex align-items-center justify-content-between mb-2">
-                <div className="text-muted small fw-medium">Department</div>
+                <div className="text-muted small fw-medium">
+                  {profile?.user_type === 'public' ? 'Profile Track' : 'Department'}
+                </div>
                 <span className="rounded-3 bg-primary-subtle text-primary d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
                   <i className="bi bi-building small"></i>
                 </span>
               </div>
-              <div className="h5 fw-bold text-dark mb-1">{profile?.department || 'CSE'}</div>
-              <small className="text-muted">Engineering</small>
+              <div className="h5 fw-bold text-dark mb-1">
+                {profile?.department || (profile?.user_type === 'public' ? 'Public' : 'CSE')}
+              </div>
+              <small className="text-muted text-truncate d-block">
+                {profile?.college_name || (profile?.user_type === 'public' ? 'Self-Paced' : 'Engineering')}
+              </small>
             </div>
           </div>
 
@@ -346,6 +354,12 @@ function Dashboard() {
               </div>
 
               <div className="border-top pt-3 mt-2">
+                <div className="d-flex justify-content-between py-1 small gap-2">
+                  <span className="text-muted">College / Mode:</span>
+                  <span className="fw-semibold text-dark text-end">
+                    {profile?.college_name || (profile?.user_type === 'public' ? 'Public User' : 'Not set')}
+                  </span>
+                </div>
                 <div className="d-flex justify-content-between py-1 small">
                   <span className="text-muted">Register No:</span>
                   <span className="fw-semibold text-dark">{profile?.reg_no || 'Not set'}</span>

@@ -4,8 +4,11 @@ import { nodeApi, authService } from '../services/api';
 
 const Profiles = () => {
   const email = authService.getEmail();
-  const [studentName, setStudentName] = useState('');
-  const [regNo, setRegNo] = useState('');
+  const currentUser = authService.getUser();
+  const [userType, setUserType] = useState(currentUser?.user_type || 'college_student');
+  const [collegeName, setCollegeName] = useState(currentUser?.college_name || '');
+  const [studentName, setStudentName] = useState(currentUser?.name || '');
+  const [regNo, setRegNo] = useState(currentUser?.roll_no || '');
   const [department, setDepartment] = useState('');
   const [year, setYear] = useState('');
   const [phone, setPhone] = useState('');
@@ -13,17 +16,20 @@ const Profiles = () => {
   const [photoPreview, setPhotoPreview] = useState('');
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [fetching, setFetching] = useState(true);
+  const [fetching, setFetching] = useState(() => Boolean(email));
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
 
   useEffect(() => {
     let cancelled = false;
     if (email) {
+      const cachedUser = authService.getUser();
       nodeApi.get(`/profile/${email}`)
         .then((res) => {
           if (cancelled || !res.data) return;
-          setStudentName(res.data.student_name || '');
-          setRegNo(res.data.reg_no || '');
+          setUserType(res.data.user_type || cachedUser?.user_type || 'college_student');
+          setCollegeName(res.data.college_name || cachedUser?.college_name || '');
+          setStudentName(res.data.student_name || cachedUser?.name || '');
+          setRegNo(res.data.reg_no || cachedUser?.roll_no || '');
           setDepartment(res.data.department || '');
           setYear(res.data.year || '');
           setPhone(res.data.phone || '');
@@ -100,20 +106,42 @@ const Profiles = () => {
     setLoading(true);
     setStatusMessage({ type: '', text: '' });
 
+    if (userType === 'college_student' && !collegeName.trim()) {
+      setStatusMessage({ type: 'danger', text: 'College Name is required for College Student profiles.' });
+      setLoading(false);
+      return;
+    }
+
     try {
       await nodeApi.post('/profile', {
         email,
-        student_name: studentName,
-        reg_no: regNo,
+        user_type: userType,
+        college_name: collegeName.trim(),
+        student_name: studentName.trim(),
+        reg_no: regNo.trim(),
         department,
         year,
         phone,
         profile_photo: photoUrl,
       });
 
+      const existingSessionUser = authService.getUser() || {};
+      const activeToken = authService.getToken();
+      if (activeToken) {
+        authService.setSession(activeToken, email, {
+          ...existingSessionUser,
+          name: studentName.trim() || existingSessionUser.name,
+          roll_no: regNo.trim().toUpperCase(),
+          user_type: userType,
+          college_name: collegeName.trim() || null,
+        });
+      }
+
       setStatusMessage({
         type: 'success',
-        text: 'Profile records saved successfully under campus database.',
+        text: userType === 'public'
+          ? 'Public learner profile updated successfully.'
+          : 'Profile records saved successfully under campus database.',
       });
     } catch (err) {
       console.error(err);
@@ -136,8 +164,14 @@ const Profiles = () => {
     <Layout>
       <div className="container-fluid p-0">
         <div className="mb-4">
-          <h4 className="fw-bold text-dark mb-1">Student Profile & Credentials</h4>
-          <p className="text-muted small">Manage your academic identity, department affiliations, and contact details</p>
+          <h4 className="fw-bold text-dark mb-1">
+            {userType === 'public' ? 'Public Learner Profile' : 'Student Profile & Credentials'}
+          </h4>
+          <p className="text-muted small">
+            {userType === 'public'
+              ? 'Maintain your personal learner profile, interests, and contact details'
+              : 'Manage your college affiliation, academic identity, and contact details'}
+          </p>
         </div>
 
         {statusMessage.text && (
@@ -182,19 +216,35 @@ const Profiles = () => {
                 />
               </div>
 
-              <h5 className="fw-bold text-dark mb-1">{studentName || 'Student Name'}</h5>
-              <p className="text-muted small mb-3">{email}</p>
+              <h5 className="fw-bold text-dark mb-1">{studentName || (userType === 'public' ? 'Public Learner' : 'Student Name')}</h5>
+              <p className="text-muted small mb-2">{email}</p>
 
               <div className="d-flex justify-content-center flex-wrap gap-2 mb-3">
-                <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1">
-                  {department || 'Department Unset'}
+                <span className={`badge rounded-pill px-3 py-1 border ${
+                  userType === 'public'
+                    ? 'bg-info-subtle text-info-emphasis border-info-subtle'
+                    : 'bg-primary-subtle text-primary border-primary-subtle'
+                }`}>
+                  <i className={`bi ${userType === 'public' ? 'bi-globe' : 'bi-mortarboard'} me-1`}></i>
+                  {userType === 'public' ? 'Public User' : 'College Student'}
                 </span>
-                <span className="badge bg-secondary-subtle text-secondary border rounded-pill px-3 py-1">
-                  {year || 'Year Unset'}
-                </span>
+                {department && (
+                  <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1">
+                    {department}
+                  </span>
+                )}
+                {year && (
+                  <span className="badge bg-secondary-subtle text-secondary border rounded-pill px-3 py-1">
+                    {year}
+                  </span>
+                )}
               </div>
 
               <div className="border-top pt-3 text-start small">
+                <div className="d-flex justify-content-between py-2 border-bottom gap-2">
+                  <span className="text-muted">College / Org</span>
+                  <span className="fw-semibold text-dark text-end">{collegeName || (userType === 'public' ? 'Independent Learner' : '—')}</span>
+                </div>
                 <div className="d-flex justify-content-between py-2 border-bottom">
                   <span className="text-muted">Register Number</span>
                   <span className="fw-semibold text-dark">{regNo || '—'}</span>
@@ -225,7 +275,9 @@ const Profiles = () => {
           {/* Right Column: Edit Form */}
           <div className="col-lg-8">
             <div className="card border rounded-4 p-4 bg-white shadow-sm">
-              <h5 className="fw-bold text-dark mb-3">Academic Information</h5>
+              <h5 className="fw-bold text-dark mb-3">
+                {userType === 'public' ? 'Learner Profile Information' : 'Academic Information'}
+              </h5>
 
               {fetching ? (
                 <div className="text-center py-5">
@@ -236,6 +288,34 @@ const Profiles = () => {
               ) : (
                 <form onSubmit={handleSave}>
                   <div className="row g-3">
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold text-dark">Account Profile Mode</label>
+                      <div className="p-1 bg-light border rounded-3" style={{ maxWidth: '380px' }}>
+                        <div className="nav nav-pills nav-fill gap-1">
+                          <button
+                            type="button"
+                            className={`nav-link py-1 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                              userType === 'college_student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                            }`}
+                            onClick={() => setUserType('college_student')}
+                          >
+                            <i className="bi bi-mortarboard"></i>
+                            <span>College Student</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`nav-link py-1 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                              userType === 'public' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                            }`}
+                            onClick={() => setUserType('public')}
+                          >
+                            <i className="bi bi-globe"></i>
+                            <span>Public User</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="col-md-6">
                       <label className="form-label small fw-semibold text-dark">Full Legal Name</label>
                       <input
@@ -249,26 +329,44 @@ const Profiles = () => {
                     </div>
 
                     <div className="col-md-6">
-                      <label className="form-label small fw-semibold text-dark">University Register No.</label>
+                      <label className="form-label small fw-semibold text-dark">
+                        {userType === 'public' ? 'College / Organization (Optional)' : 'College Name'}
+                      </label>
                       <input
                         type="text"
                         className="form-control"
-                        placeholder="e.g. 717822P101"
-                        value={regNo}
-                        onChange={(e) => setRegNo(e.target.value)}
-                        required
+                        placeholder={userType === 'public' ? 'Optional (Independent Learner)' : 'e.g. PSG College of Technology'}
+                        value={collegeName}
+                        onChange={(e) => setCollegeName(e.target.value)}
+                        required={userType === 'college_student'}
                       />
                     </div>
 
                     <div className="col-md-6">
-                      <label className="form-label small fw-semibold text-dark">Department</label>
+                      <label className="form-label small fw-semibold text-dark">
+                        {userType === 'public' ? 'Register / Learner ID (Optional)' : 'University Register No.'}
+                      </label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder={userType === 'public' ? 'Optional' : 'e.g. 717822P101'}
+                        value={regNo}
+                        onChange={(e) => setRegNo(e.target.value)}
+                        required={userType === 'college_student'}
+                      />
+                    </div>
+
+                    <div className="col-md-6">
+                      <label className="form-label small fw-semibold text-dark">
+                        {userType === 'public' ? 'Focus Department / Track (Optional)' : 'Department'}
+                      </label>
                       <select
                         className="form-select"
                         value={department}
                         onChange={(e) => setDepartment(e.target.value)}
-                        required
+                        required={userType === 'college_student'}
                       >
-                        <option value="">Select Department</option>
+                        <option value="">{userType === 'public' ? 'General / Self-Paced' : 'Select Department'}</option>
                         <option value="CSE">Computer Science & Engineering (CSE)</option>
                         <option value="IT">Information Technology (IT)</option>
                         <option value="ECE">Electronics & Communication (ECE)</option>
@@ -278,14 +376,16 @@ const Profiles = () => {
                     </div>
 
                     <div className="col-md-6">
-                      <label className="form-label small fw-semibold text-dark">Academic Year</label>
+                      <label className="form-label small fw-semibold text-dark">
+                        {userType === 'public' ? 'Level / Year (Optional)' : 'Academic Year'}
+                      </label>
                       <select
                         className="form-select"
                         value={year}
                         onChange={(e) => setYear(e.target.value)}
-                        required
+                        required={userType === 'college_student'}
                       >
-                        <option value="">Select Academic Year</option>
+                        <option value="">{userType === 'public' ? 'Optional' : 'Select Academic Year'}</option>
                         <option value="1st Year">1st Year (Freshman)</option>
                         <option value="2nd Year">2nd Year (Sophomore)</option>
                         <option value="3rd Year">3rd Year (Junior)</option>

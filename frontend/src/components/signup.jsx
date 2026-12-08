@@ -4,6 +4,8 @@ import { nodeApi, authService } from '../services/api';
 
 function Signup() {
   const navigate = useNavigate();
+  const [userType, setUserType] = useState('college_student'); // 'college_student' | 'public'
+  const [collegeName, setCollegeName] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [rollNo, setRollNo] = useState('');
@@ -14,13 +16,27 @@ function Signup() {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const handleTypeSwitch = (nextType) => {
+    setUserType(nextType);
+    setErrorMsg('');
+    if (nextType === 'public') {
+      setCollegeName('');
+      setRollNo('');
+    }
+  };
+
   const handleSignup = async (e) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
 
-    if (!name || !email || !password) {
-      setErrorMsg('Please complete all fields.');
+    if (!name.trim() || !email.trim() || !password) {
+      setErrorMsg('Please complete all required fields.');
+      return;
+    }
+
+    if (userType === 'college_student' && !collegeName.trim()) {
+      setErrorMsg('Please enter your College Name when signing up as a College Student.');
       return;
     }
 
@@ -36,7 +52,14 @@ function Signup() {
 
     setLoading(true);
     try {
-      const response = await nodeApi.post('/signup', { name, email, roll_no: rollNo, password });
+      const response = await nodeApi.post('/signup', {
+        name: name.trim(),
+        email: email.trim(),
+        user_type: userType,
+        college_name: userType === 'college_student' ? collegeName.trim() : '',
+        roll_no: userType === 'college_student' ? rollNo.trim() : '',
+        password,
+      });
       
       // If server specifies approval is required
       if (response.data && response.data.requiresApproval) {
@@ -92,13 +115,18 @@ function Signup() {
 
           <div className="my-auto py-5" style={{ maxWidth: '480px' }}>
             <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-2 mb-3">
-              <i className="bi bi-person-plus me-1"></i> Student Onboarding
+              <i className={`bi ${userType === 'public' ? 'bi-globe' : 'bi-person-plus'} me-1`}></i>
+              {userType === 'public' ? 'Public Learner Onboarding' : 'Student Onboarding'}
             </span>
             <h1 className="display-6 fw-bold mb-3 tracking-tight text-white">
-              Create your student workspace today.
+              {userType === 'public'
+                ? 'Start learning as a public user.'
+                : 'Create your student workspace today.'}
             </h1>
             <p className="text-secondary fs-6 leading-relaxed mb-4">
-              Get immediate access to course materials, real-time timetable tracking, and automated question answering over your syllabus documents.
+              {userType === 'public'
+                ? 'Sign up as an independent learner to explore AI tutoring, document RAG Q&A, quiz diagnostics, and manage your personal learning profile.'
+                : 'Get immediate access to course materials, real-time timetable tracking, and automated question answering over your syllabus documents.'}
             </p>
 
             <div className="card bg-white bg-opacity-10 border border-white border-opacity-10 rounded-4 p-4 text-white">
@@ -130,9 +158,41 @@ function Signup() {
               <h5 className="fw-bold mb-0 tracking-tight">Synaptic<span className="text-primary">Q</span></h5>
             </div>
 
-            <div className="mb-4">
-              <h2 className="fw-bold text-dark mb-1">Create Student Account</h2>
-              <p className="text-muted small mb-0">Register to start managing courses and academic resources</p>
+            <div className="mb-3">
+              <h2 className="fw-bold text-dark mb-1">
+                {userType === 'public' ? 'Create Public Learner Account' : 'Create College Student Account'}
+              </h2>
+              <p className="text-muted small mb-0">
+                {userType === 'public'
+                  ? 'Learn with AI tools and maintain your personal learner profile'
+                  : 'Register with your college name to manage courses and academic resources'}
+              </p>
+            </div>
+
+            {/* Account Type Switcher: College Student vs Public User */}
+            <div className="p-1 bg-light border rounded-3 mb-4">
+              <div className="nav nav-pills nav-fill gap-1">
+                <button
+                  type="button"
+                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                    userType === 'college_student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  }`}
+                  onClick={() => handleTypeSwitch('college_student')}
+                >
+                  <i className="bi bi-mortarboard"></i>
+                  <span>College Student</span>
+                </button>
+                <button
+                  type="button"
+                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
+                    userType === 'public' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  }`}
+                  onClick={() => handleTypeSwitch('public')}
+                >
+                  <i className="bi bi-globe"></i>
+                  <span>Public User</span>
+                </button>
+              </div>
             </div>
 
             {errorMsg && (
@@ -173,24 +233,47 @@ function Signup() {
                 </div>
               </div>
 
-              <div className="mb-3">
-                <label className="form-label text-dark fw-medium small">University Roll Number (For Roll Sign-In)</label>
-                <div className="input-group">
-                  <span className="input-group-text bg-white border-end-0 text-muted">
-                    <i className="bi bi-person-vcard"></i>
-                  </span>
-                  <input
-                    type="text"
-                    className="form-control border-start-0 ps-0"
-                    placeholder="e.g. 717822P101"
-                    value={rollNo}
-                    onChange={(e) => setRollNo(e.target.value)}
-                  />
-                </div>
-              </div>
+              {userType === 'college_student' && (
+                <>
+                  <div className="mb-3">
+                    <label className="form-label text-dark fw-medium small">College Name</label>
+                    <div className="input-group">
+                      <span className="input-group-text bg-white border-end-0 text-muted">
+                        <i className="bi bi-building"></i>
+                      </span>
+                      <input
+                        type="text"
+                        className="form-control border-start-0 ps-0"
+                        placeholder="e.g. PSG College of Technology"
+                        value={collegeName}
+                        onChange={(e) => setCollegeName(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mb-3">
+                    <label className="form-label text-dark fw-medium small">University Roll Number (For Roll Sign-In)</label>
+                    <div className="input-group">
+                      <span className="input-group-text bg-white border-end-0 text-muted">
+                        <i className="bi bi-person-vcard"></i>
+                      </span>
+                      <input
+                        type="text"
+                        className="form-control border-start-0 ps-0"
+                        placeholder="e.g. 717822P101"
+                        value={rollNo}
+                        onChange={(e) => setRollNo(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="mb-3">
-                <label className="form-label text-dark fw-medium small">Campus Email Address</label>
+                <label className="form-label text-dark fw-medium small">
+                  {userType === 'public' ? 'Email Address' : 'Campus Email Address'}
+                </label>
                 <div className="input-group">
                   <span className="input-group-text bg-white border-end-0 text-muted">
                     <i className="bi bi-envelope"></i>
@@ -198,7 +281,7 @@ function Signup() {
                   <input
                     type="email"
                     className="form-control border-start-0 ps-0"
-                    placeholder="student@campus.edu"
+                    placeholder={userType === 'public' ? 'learner@example.com' : 'student@campus.edu'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required

@@ -4,29 +4,42 @@ import { nodeApi, authService } from '../services/api';
 
 function Login({ setuser }) {
   const navigate = useNavigate();
-  const [portalType, setPortalType] = useState('student'); // 'student' | 'college'
+  const [loginMode, setLoginMode] = useState('college_student'); // 'college_student' | 'public' | 'college'
   const [studentMethod, setStudentMethod] = useState('email'); // 'email' | 'roll'
+  const [collegeName, setCollegeName] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handlePortalSwitch = (nextPortal) => {
-    setPortalType(nextPortal);
+  const portalType = loginMode === 'college' ? 'college' : 'student';
+
+  const handleModeSwitch = (nextMode) => {
+    setLoginMode(nextMode);
     setErrorMsg('');
     setIdentifier('');
     setPassword('');
+    if (nextMode !== 'college_student') {
+      setCollegeName('');
+    }
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setErrorMsg('');
 
+    if (loginMode === 'college_student' && !collegeName.trim()) {
+      setErrorMsg('Please enter your College Name to sign in as a College Student.');
+      return;
+    }
+
     if (!identifier.trim() || !password) {
       setErrorMsg(
-        portalType === 'college'
+        loginMode === 'college'
           ? 'Please enter your College Management email and password.'
+          : loginMode === 'public'
+          ? 'Please enter your email and password.'
           : studentMethod === 'roll'
           ? 'Please enter your Roll Number and password.'
           : 'Please enter both email and password.'
@@ -36,11 +49,19 @@ function Login({ setuser }) {
 
     setLoading(true);
     try {
-      const response = await nodeApi.post('/login', {
+      const payload = {
         identifier: identifier.trim(),
         password,
         portalType,
-      });
+      };
+      if (portalType === 'student') {
+        payload.user_type = loginMode;
+        if (loginMode === 'college_student') {
+          payload.college_name = collegeName.trim();
+        }
+      }
+
+      const response = await nodeApi.post('/login', payload);
 
       if (response.data && response.data.token) {
         const userObj = response.data.user || { email: identifier.trim() };
@@ -95,28 +116,36 @@ function Login({ setuser }) {
           {/* Hero Content */}
           <div className="my-auto py-5" style={{ maxWidth: '480px' }}>
             <span className="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-2 mb-3">
-              <i className={`bi ${portalType === 'college' ? 'bi-building-lock' : 'bi-stars'} me-1`}></i>
-              {portalType === 'college' ? 'College Management Portal' : 'Academic Workspace 2026'}
+              <i className={`bi ${loginMode === 'college' ? 'bi-building-lock' : loginMode === 'public' ? 'bi-globe' : 'bi-stars'} me-1`}></i>
+              {loginMode === 'college'
+                ? 'College Management Portal'
+                : loginMode === 'public'
+                ? 'Public Learner Access'
+                : 'Academic Workspace 2026'}
             </span>
             <h1 className="display-6 fw-bold mb-3 tracking-tight text-white">
-              {portalType === 'college'
+              {loginMode === 'college'
                 ? 'Centralized governance for campus operations.'
+                : loginMode === 'public'
+                ? 'Open learning workspace for every independent learner.'
                 : 'The intelligent portal for campus life and academic success.'}
             </h1>
             <p className="text-secondary fs-6 leading-relaxed mb-4">
-              {portalType === 'college'
+              {loginMode === 'college'
                 ? 'Manage student accounts and logins, resolve campus issues, review student leave requests, and publish campus-wide announcements from one console.'
-                : 'Sign in with your campus email or university roll number to access lecture RAG, AI exam readiness, leave requests, and personalized recommendations.'}
+                : loginMode === 'public'
+                ? 'Sign in as a public user to study with AI Copilot, upload notes for RAG Q&A, take practice quizzes, and maintain your learning profile.'
+                : 'Sign in with your college name and campus email or university roll number to access lecture RAG, AI exam readiness, leave requests, and personalized recommendations.'}
             </p>
 
             <div className="d-flex flex-column gap-2">
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
-                <span>Student sign-in via Campus Email or Roll Number</span>
+                <span>College Student sign-in with College Name + Email or Roll Number</span>
               </div>
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
-                <span>College Portal for issues, announcements, users & leave approvals</span>
+                <span>Public User access to learn, upload notes, and maintain your profile</span>
               </div>
               <div className="d-flex align-items-center gap-3 text-light small p-2 px-3 rounded-3 bg-white bg-opacity-10 border border-white border-opacity-10">
                 <i className="bi bi-check-circle-fill text-primary"></i>
@@ -145,45 +174,61 @@ function Login({ setuser }) {
               <h5 className="fw-bold mb-0 tracking-tight">Synaptic<span className="text-primary">Q</span></h5>
             </div>
 
-            {/* Portal Mode Switcher: Student vs College Management */}
+            {/* Portal Mode Switcher: College Student vs Public User vs College Portal */}
             <div className="p-1 bg-light border rounded-3 mb-4">
               <div className="nav nav-pills nav-fill gap-1">
                 <button
                   type="button"
-                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
-                    portalType === 'student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  className={`nav-link py-2 px-2 small fw-semibold d-flex align-items-center justify-content-center gap-1 ${
+                    loginMode === 'college_student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
                   }`}
-                  onClick={() => handlePortalSwitch('student')}
+                  onClick={() => handleModeSwitch('college_student')}
                 >
-                  <i className="bi bi-person-badge"></i>
-                  <span>Student Login</span>
+                  <i className="bi bi-mortarboard"></i>
+                  <span>College Student</span>
                 </button>
                 <button
                   type="button"
-                  className={`nav-link py-2 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
-                    portalType === 'college' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  className={`nav-link py-2 px-2 small fw-semibold d-flex align-items-center justify-content-center gap-1 ${
+                    loginMode === 'public' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
                   }`}
-                  onClick={() => handlePortalSwitch('college')}
+                  onClick={() => handleModeSwitch('public')}
+                >
+                  <i className="bi bi-globe"></i>
+                  <span>Public User</span>
+                </button>
+                <button
+                  type="button"
+                  className={`nav-link py-2 px-2 small fw-semibold d-flex align-items-center justify-content-center gap-1 ${
+                    loginMode === 'college' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
+                  }`}
+                  onClick={() => handleModeSwitch('college')}
                 >
                   <i className="bi bi-building-lock"></i>
-                  <span>College Portal</span>
+                  <span>Admin</span>
                 </button>
               </div>
             </div>
 
             <div className="mb-3">
               <h2 className="fw-bold text-dark mb-1">
-                {portalType === 'college' ? 'College Management Sign In' : 'Sign in to your account'}
+                {loginMode === 'college'
+                  ? 'College Management Sign In'
+                  : loginMode === 'public'
+                  ? 'Public User Sign In'
+                  : 'College Student Sign In'}
               </h2>
               <p className="text-muted small mb-0">
-                {portalType === 'college'
+                {loginMode === 'college'
                   ? 'Authorized administrators & college staff access to manage issues, users, leaves, and announcements'
-                  : 'Log in with your campus email or roll number'}
+                  : loginMode === 'public'
+                  ? 'Sign in as a public learner to study and maintain your profile'
+                  : 'Log in with your college name and campus email or roll number'}
               </p>
             </div>
 
             {/* Student Method Switcher: Email vs Roll Number */}
-            {portalType === 'student' && (
+            {loginMode === 'college_student' && (
               <div className="d-flex gap-2 mb-3">
                 <button
                   type="button"
@@ -224,24 +269,47 @@ function Login({ setuser }) {
             )}
 
             <form onSubmit={handleLogin}>
+              {loginMode === 'college_student' && (
+                <div className="mb-3">
+                  <label className="form-label text-dark fw-medium small">College Name</label>
+                  <div className="input-group">
+                    <span className="input-group-text bg-white border-end-0 text-muted">
+                      <i className="bi bi-building"></i>
+                    </span>
+                    <input
+                      type="text"
+                      className="form-control border-start-0 ps-0"
+                      placeholder="e.g. PSG College of Technology"
+                      value={collegeName}
+                      onChange={(e) => setCollegeName(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="mb-3">
                 <label className="form-label text-dark fw-medium small">
-                  {portalType === 'college'
+                  {loginMode === 'college'
                     ? 'College Staff / Admin Email'
+                    : loginMode === 'public'
+                    ? 'Email Address'
                     : studentMethod === 'roll'
                     ? 'University Roll Number'
                     : 'Campus Email Address'}
                 </label>
                 <div className="input-group">
                   <span className="input-group-text bg-white border-end-0 text-muted">
-                    <i className={`bi ${studentMethod === 'roll' && portalType === 'student' ? 'bi-person-vcard' : 'bi-envelope'}`}></i>
+                    <i className={`bi ${studentMethod === 'roll' && loginMode === 'college_student' ? 'bi-person-vcard' : 'bi-envelope'}`}></i>
                   </span>
                   <input
-                    type={studentMethod === 'roll' && portalType === 'student' ? 'text' : 'email'}
+                    type={studentMethod === 'roll' && loginMode === 'college_student' ? 'text' : 'email'}
                     className="form-control border-start-0 ps-0"
                     placeholder={
-                      portalType === 'college'
+                      loginMode === 'college'
                         ? 'admin@synaptiq.edu'
+                        : loginMode === 'public'
+                        ? 'learner@example.com'
                         : studentMethod === 'roll'
                         ? 'e.g. 717822P101'
                         : 'student@campus.edu'

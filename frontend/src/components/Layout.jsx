@@ -200,7 +200,9 @@ const Layout = ({ children }) => {
                   {profile?.student_name || email?.split('@')[0] || 'Student'}
                 </div>
                 <div className="text-muted text-truncate" style={{ fontSize: '0.72rem' }}>
-                  {profile?.department ? `${profile.department} • ${profile.year || ''}` : email}
+                  {profile?.department
+                    ? `${profile.department}${profile.year ? ` • ${profile.year}` : ''}`
+                    : (profile?.college_name || (profile?.user_type === 'public' ? 'Public Learner' : email))}
                 </div>
               </div>
             </div>
