@@ -10,6 +10,8 @@ const Profiles = () => {
   const [colleges, setColleges] = useState([]);
   const [studentName, setStudentName] = useState(currentUser?.name || '');
   const [regNo, setRegNo] = useState(currentUser?.roll_no || '');
+  const [initialRegNo, setInitialRegNo] = useState(currentUser?.roll_no || '');
+  const [mustChangePassword, setMustChangePassword] = useState(Boolean(currentUser?.must_change_password));
   const [department, setDepartment] = useState('');
   const [year, setYear] = useState('');
   const [phone, setPhone] = useState('');
@@ -19,6 +21,15 @@ const Profiles = () => {
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(() => Boolean(email));
   const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
+
+  // Password Update Form State
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwStatus, setPwStatus] = useState({ type: '', text: '' });
+
+  const isRollLocked = Boolean(initialRegNo && userType === 'college_student');
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +48,12 @@ const Profiles = () => {
           setUserType(res.data.user_type || cachedUser?.user_type || 'college_student');
           setCollegeName(res.data.college_name || cachedUser?.college_name || '');
           setStudentName(res.data.student_name || cachedUser?.name || '');
-          setRegNo(res.data.reg_no || cachedUser?.roll_no || '');
+          const loadedRoll = res.data.reg_no || cachedUser?.roll_no || '';
+          setRegNo(loadedRoll);
+          setInitialRegNo(loadedRoll);
+          if (res.data.must_change_password !== undefined) {
+            setMustChangePassword(Boolean(res.data.must_change_password));
+          }
           setDepartment(res.data.department || '');
           setYear(res.data.year || '');
           setPhone(res.data.phone || '');
@@ -168,6 +184,50 @@ const Profiles = () => {
     }
   };
 
+  const handlePasswordChange = async (e) => {
+    e.preventDefault();
+    setPwStatus({ type: '', text: '' });
+
+    if (!currentPassword || !newPassword || !confirmNewPassword) {
+      setPwStatus({ type: 'danger', text: 'Please fill in current, new, and confirmation passwords.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPwStatus({ type: 'danger', text: 'New password must be at least 6 characters long.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwStatus({ type: 'danger', text: 'New password and confirmation do not match.' });
+      return;
+    }
+
+    setPwLoading(true);
+    try {
+      const res = await nodeApi.post('/change-password', {
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      if (res.data?.token && res.data?.user) {
+        authService.setSession(res.data.token, res.data.user.email, res.data.user);
+      }
+      setMustChangePassword(false);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwStatus({
+        type: 'success',
+        text: res.data?.message || 'Personal password updated successfully!',
+      });
+    } catch (err) {
+      setPwStatus({
+        type: 'danger',
+        text: err.response?.data?.message || 'Failed to update password. Please verify your current/common password.',
+      });
+    } finally {
+      setPwLoading(false);
+    }
+  };
+
   return (
     <Layout>
       <div className="container-fluid p-0">
@@ -181,6 +241,17 @@ const Profiles = () => {
               : 'Manage your college affiliation, academic identity, and contact details'}
           </p>
         </div>
+
+        {mustChangePassword && (
+          <div className="alert alert-warning border-warning-subtle rounded-4 p-3 mb-4 shadow-xs" role="alert">
+            <div className="fw-bold text-dark mb-1">
+              <i className="bi bi-key-fill me-2 text-warning"></i>First-Time Login Setup
+            </div>
+            <div className="small text-secondary">
+              You signed in using your college&apos;s common password. Use the <strong>Change Password</strong> section below to set your personal password, and update any profile details you need (your Mail ID and Roll Number are permanently locked).
+            </div>
+          </div>
+        )}
 
         {statusMessage.text && (
           <div className={`alert alert-${statusMessage.type} alert-dismissible fade show rounded-3 small mb-4`} role="alert">
@@ -302,6 +373,7 @@ const Profiles = () => {
                         <div className="nav nav-pills nav-fill gap-1">
                           <button
                             type="button"
+                            disabled={isRollLocked}
                             className={`nav-link py-1 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
                               userType === 'college_student' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
                             }`}
@@ -312,6 +384,7 @@ const Profiles = () => {
                           </button>
                           <button
                             type="button"
+                            disabled={isRollLocked}
                             className={`nav-link py-1 px-3 small fw-semibold d-flex align-items-center justify-content-center gap-2 ${
                               userType === 'public' ? 'active bg-primary text-white shadow-sm' : 'text-secondary'
                             }`}
@@ -358,15 +431,21 @@ const Profiles = () => {
 
                     <div className="col-md-6">
                       <label className="form-label small fw-semibold text-dark">
-                        {userType === 'public' ? 'Register / Learner ID (Optional)' : 'University Register No.'}
+                        {isRollLocked
+                          ? 'University Register No. (Locked)'
+                          : userType === 'public'
+                          ? 'Register / Learner ID (Optional)'
+                          : 'University Register No.'}
                       </label>
                       <input
                         type="text"
-                        className="form-control"
+                        className={`form-control ${isRollLocked ? 'bg-light text-muted' : ''}`}
                         placeholder={userType === 'public' ? 'Optional' : 'e.g. 717822P101'}
                         value={regNo}
                         onChange={(e) => setRegNo(e.target.value)}
                         required={userType === 'college_student'}
+                        disabled={isRollLocked}
+                        readOnly={isRollLocked}
                       />
                     </div>
 
@@ -456,6 +535,78 @@ const Profiles = () => {
                   </div>
                 </form>
               )}
+            </div>
+
+            {/* Password Management Card */}
+            <div className="card border rounded-4 p-4 bg-white shadow-sm mt-4">
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                  <h5 className="fw-bold text-dark mb-0">
+                    <i className="bi bi-shield-lock me-2 text-primary"></i>Account Password
+                  </h5>
+                  <small className="text-muted">
+                    {mustChangePassword
+                      ? 'Replace your college common password with a personal password'
+                      : 'Update your login password anytime'}
+                  </small>
+                </div>
+                {mustChangePassword && (
+                  <span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill">
+                    Common Password Active
+                  </span>
+                )}
+              </div>
+
+              {pwStatus.text && (
+                <div className={`alert alert-${pwStatus.type} rounded-3 small py-2 mb-3`} role="alert">
+                  <i className={`bi ${pwStatus.type === 'success' ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill'} me-2`}></i>
+                  {pwStatus.text}
+                </div>
+              )}
+
+              <form onSubmit={handlePasswordChange}>
+                <div className="row g-3">
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-dark">Current / Common Password</label>
+                    <input
+                      type="password"
+                      className="form-control"
+                      placeholder="Current password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-dark">New Personal Password</label>
+                    <input
+                      type="password"
+                      className="form-control"
+                      placeholder="Min 6 characters"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-dark">Confirm New Password</label>
+                    <input
+                      type="password"
+                      className="form-control"
+                      placeholder="Re-enter password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="mt-3 d-flex justify-content-end">
+                  <button type="submit" className="btn btn-outline-primary px-4 rounded-3" disabled={pwLoading}>
+                    <i className="bi bi-key me-1"></i>
+                    {pwLoading ? 'Updating...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

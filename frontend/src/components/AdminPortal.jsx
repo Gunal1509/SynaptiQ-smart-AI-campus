@@ -55,6 +55,8 @@ function AdminPortal() {
   const [collegeSearch, setCollegeSearch] = useState('');
   const [collegeAppliedSearch, setCollegeAppliedSearch] = useState('');
   const [collegeLoading, setCollegeLoading] = useState(false);
+  const [collegeCommonPassword, setCollegeCommonPassword] = useState('');
+  const [resetPendingPasswords, setResetPendingPasswords] = useState(true);
   const [newStudentForm, setNewStudentForm] = useState({
     college_name: '',
     roll_no: '',
@@ -65,7 +67,8 @@ function AdminPortal() {
     section: 'IT-A',
     phone: '',
     cgpa: '',
-    attendance_pct: ''
+    attendance_pct: '',
+    common_password: ''
   });
 
   // System Settings State
@@ -257,8 +260,8 @@ function AdminPortal() {
   const handleAddCollegeStudent = async (e) => {
     e.preventDefault();
     const targetCollege = (newStudentForm.college_name || selectedCollege || '').trim();
-    if (!targetCollege || !newStudentForm.roll_no.trim() || !newStudentForm.student_name.trim()) {
-      showToast('College name, roll number, and student name are required.', 'danger');
+    if (!targetCollege || !newStudentForm.roll_no.trim() || !newStudentForm.student_name.trim() || !newStudentForm.email.trim()) {
+      showToast('College name, roll number, student name, and campus email are required.', 'danger');
       return;
     }
     setActionLoading(true);
@@ -279,11 +282,36 @@ function AdminPortal() {
         section: 'IT-A',
         phone: '',
         cgpa: '',
-        attendance_pct: ''
+        attendance_pct: '',
+        common_password: ''
       });
       await fetchCollegeStudents(targetCollege, collegeDeptFilter, collegeYearFilter, collegeSearch);
     } catch (err) {
       showToast(err.response?.data?.message || 'Error saving student record.', 'danger');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleSetCollegeCommonPassword = async (e) => {
+    e.preventDefault();
+    const targetCollege = (newStudentForm.college_name || selectedCollege || '').trim();
+    if (!targetCollege || collegeCommonPassword.trim().length < 6) {
+      showToast('Select a college and enter a common password (minimum 6 characters).', 'danger');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await nodeApi.post('/admin/colleges/common-password', {
+        college_name: targetCollege,
+        common_password: collegeCommonPassword.trim(),
+        reset_unmodified_students: resetPendingPasswords,
+      });
+      showToast(res.data.message || 'Common password updated for college.');
+      setCollegeCommonPassword('');
+      await fetchCollegeStudents(targetCollege, collegeDeptFilter, collegeYearFilter, collegeSearch);
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Error setting college common password.', 'danger');
     } finally {
       setActionLoading(false);
     }
@@ -330,6 +358,7 @@ function AdminPortal() {
         setActionLoading(true);
         const res = await nodeApi.post('/admin/college-students/bulk', {
           college_name: targetCollege,
+          common_password: newStudentForm.common_password.trim() || collegeCommonPassword.trim(),
           students: parsed,
         });
         showToast(res.data.message || 'CSV imported into college database.');
@@ -1985,14 +2014,57 @@ function AdminPortal() {
                           ) : null
                         )}
                       </div>
-                      <div className="text-muted small">
-                        <i className="bi bi-person-check me-1"></i>
-                        {col.registered_accounts || 0} portal accounts linked
+                      <div className="d-flex justify-content-between align-items-center text-muted small">
+                        <span>
+                          <i className="bi bi-person-check me-1"></i>
+                          {col.registered_accounts || 0} portal accounts
+                        </span>
+                        <span className={`badge rounded-pill ${col.has_common_password ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis'}`}>
+                          {col.has_common_password ? 'Common Pass Set' : 'No Common Pass'}
+                        </span>
                       </div>
                     </div>
                   </div>
                 );
               })}
+            </div>
+
+            {/* Common College Password Manager */}
+            <div className="card shadow-xs border-0 rounded-4 p-3 p-md-4 bg-white">
+              <form onSubmit={handleSetCollegeCommonPassword} className="row g-2 align-items-end">
+                <div className="col-md-4">
+                  <label className="form-label small fw-semibold text-dark mb-1">
+                    <i className="bi bi-key me-1 text-primary"></i>Common Login Password for {selectedCollege || 'College'}
+                  </label>
+                  <input
+                    type="password"
+                    className="form-control form-control-sm"
+                    placeholder="Set / update common password (min 6 chars)"
+                    value={collegeCommonPassword}
+                    onChange={(e) => setCollegeCommonPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="col-md-5">
+                  <div className="form-check form-switch mb-1">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      id="resetPendingSwitch"
+                      checked={resetPendingPasswords}
+                      onChange={(e) => setResetPendingPasswords(e.target.checked)}
+                    />
+                    <label className="form-check-label small text-secondary" htmlFor="resetPendingSwitch">
+                      Sync common password for students who haven&apos;t set a personal password yet
+                    </label>
+                  </div>
+                </div>
+                <div className="col-md-3 text-md-end">
+                  <button type="submit" className="btn btn-sm btn-outline-primary w-100 rounded-3 fw-semibold" disabled={actionLoading}>
+                    Save Common Password
+                  </button>
+                </div>
+              </form>
             </div>
 
             <div className="row g-4">
@@ -2070,13 +2142,25 @@ function AdminPortal() {
                     </div>
 
                     <div className="mb-2">
-                      <label className="form-label small fw-semibold text-dark">Campus Email</label>
+                      <label className="form-label small fw-semibold text-dark">Campus Email (Required for Login)</label>
                       <input
                         type="email"
                         className="form-control form-control-sm"
                         placeholder="student@college.edu"
                         value={newStudentForm.email}
                         onChange={(e) => setNewStudentForm({ ...newStudentForm, email: e.target.value })}
+                        required
+                      />
+                    </div>
+
+                    <div className="mb-2">
+                      <label className="form-label small fw-semibold text-dark">Common College Password (If New College)</label>
+                      <input
+                        type="password"
+                        className="form-control form-control-sm"
+                        placeholder="Uses college common password if already set"
+                        value={newStudentForm.common_password}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, common_password: e.target.value })}
                       />
                     </div>
 

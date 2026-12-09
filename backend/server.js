@@ -270,6 +270,123 @@ async function upsertCollegeStudentRecord({
     }
 }
 
+// Helper: get or update common default password hash for a college
+async function resolveCollegePasswordHash({ collegeName, commonPassword = '', requirePassword = true }) {
+    const cleanCollege = String(collegeName || '').trim();
+    if (!cleanCollege) {
+        throw Object.assign(new Error('College name is required.'), { statusCode: 400 });
+    }
+
+    const supplied = String(commonPassword || '').trim();
+    if (supplied) {
+        if (supplied.length < 6) {
+            throw Object.assign(new Error('Common college password must be at least 6 characters long.'), { statusCode: 400 });
+        }
+        const hash = await bcrypt.hash(supplied, 10);
+        const [existing] = await promiseDb.query(
+            'SELECT id FROM colleges WHERE LOWER(college_name) = LOWER(?) LIMIT 1',
+            [cleanCollege]
+        );
+        if (existing && existing.length > 0) {
+            await promiseDb.query(
+                'UPDATE colleges SET common_password_hash = ?, updated_at = NOW() WHERE id = ?',
+                [hash, existing[0].id]
+            );
+        } else {
+            await promiseDb.query(
+                'INSERT INTO colleges (college_name, common_password_hash) VALUES (?, ?)',
+                [cleanCollege, hash]
+            );
+        }
+        return hash;
+    }
+
+    const [rows] = await promiseDb.query(
+        'SELECT common_password_hash FROM colleges WHERE LOWER(college_name) = LOWER(?) LIMIT 1',
+        [cleanCollege]
+    );
+    if (rows && rows.length > 0 && rows[0].common_password_hash) {
+        return rows[0].common_password_hash;
+    }
+
+    if (requirePassword) {
+        throw Object.assign(
+            new Error(`No common password configured yet for "${cleanCollege}". Enter a Common College Password (min 6 chars) first.`),
+            { statusCode: 400 }
+        );
+    }
+    return null;
+}
+
+// Helper: provision or sync approved portal login accounts for college students
+async function provisionCollegeStudentLogins(studentsList, passwordHash, { resetPendingPasswords = false } = {}) {
+    const valid = (studentsList || []).filter((s) => s.email && s.roll_no && s.student_name);
+    if (valid.length === 0 || !passwordHash) return 0;
+
+    const userPlaceholders = [];
+    const userValues = [];
+    const profilePlaceholders = [];
+    const profileValues = [];
+
+    for (const s of valid) {
+        const cleanEmail = String(s.email).trim().toLowerCase();
+        const cleanRoll = String(s.roll_no).trim().toUpperCase();
+        const cleanName = String(s.student_name).trim();
+        const cleanCollege = String(s.college_name).trim();
+
+        userPlaceholders.push('(?, ?, ?, ?, ?, ?, TRUE, ?, ?)');
+        userValues.push(cleanName, cleanEmail, cleanRoll, 'college_student', cleanCollege, passwordHash, 'student', 'approved');
+
+        profilePlaceholders.push('(?, ?, ?, ?, ?, ?, ?, ?)');
+        profileValues.push(
+            cleanEmail,
+            cleanName,
+            cleanRoll,
+            'college_student',
+            cleanCollege,
+            s.department || 'IT',
+            s.year || null,
+            s.phone || null
+        );
+    }
+
+    // Batch insert new login accounts (ON CONFLICT DO NOTHING / INSERT IGNORE preserves users who customized credentials)
+    const chunkSize = 100;
+    for (let i = 0; i < valid.length; i += chunkSize) {
+        const chunkUsersPh = userPlaceholders.slice(i, i + chunkSize);
+        const chunkUsersVals = userValues.slice(i * 9, (i + chunkSize) * 9);
+        await promiseDb.query(
+            `INSERT IGNORE INTO users
+             (name, email, roll_no, user_type, college_name, password, must_change_password, role, status)
+             VALUES ${chunkUsersPh.join(', ')}`,
+            chunkUsersVals
+        );
+
+        const chunkProfPh = profilePlaceholders.slice(i, i + chunkSize);
+        const chunkProfVals = profileValues.slice(i * 8, (i + chunkSize) * 8);
+        await promiseDb.query(
+            `INSERT IGNORE INTO student_profiles
+             (email, student_name, reg_no, user_type, college_name, department, year, phone)
+             VALUES ${chunkProfPh.join(', ')}`,
+            chunkProfVals
+        );
+    }
+
+    if (resetPendingPasswords && valid.length > 0) {
+        const targetCollege = String(valid[0].college_name).trim();
+        await promiseDb.query(
+            `UPDATE users
+             SET password = ?
+             WHERE LOWER(COALESCE(college_name, '')) = LOWER(?)
+               AND role = 'student'
+               AND must_change_password = TRUE`,
+            [passwordHash, targetCollege]
+        );
+    }
+
+    return valid.length;
+}
+
 // Public Colleges Directory (non-PII summary for Signup / Login / Profile autocomplete)
 app.get('/colleges', async (req, res) => {
     try {
@@ -460,8 +577,9 @@ app.post('/login', async (req, res) => {
              WHERE LOWER(u.email) = LOWER(?)
                 OR LOWER(COALESCE(u.roll_no, '')) = LOWER(?)
                 OR LOWER(COALESCE(p.reg_no, '')) = LOWER(?)
+             ORDER BY CASE WHEN LOWER(COALESCE(u.college_name, p.college_name, '')) = LOWER(?) THEN 0 ELSE 1 END, u.id ASC
              LIMIT 1`,
-            [loginId, loginId, loginId]
+            [loginId, loginId, loginId, cleanCollegeInput || '']
         );
 
         if (!result || result.length === 0) {
@@ -561,6 +679,7 @@ app.post('/login', async (req, res) => {
                 roll_no: resolvedRollNo,
                 user_type: accountType,
                 college_name: finalCollegeName || null,
+                must_change_password: Boolean(user.must_change_password),
                 name: user.name,
                 role: user.role || 'student',
                 status: user.status
@@ -578,6 +697,7 @@ app.post('/login', async (req, res) => {
                 roll_no: resolvedRollNo,
                 user_type: accountType,
                 college_name: finalCollegeName || null,
+                must_change_password: Boolean(user.must_change_password),
                 name: user.name,
                 role: user.role || 'student',
                 status: user.status
@@ -587,6 +707,74 @@ app.post('/login', async (req, res) => {
     } catch (err) {
         console.error('Login error:', err);
         return res.status(500).json({ message: 'Internal server error checking credentials.' });
+    }
+});
+
+// Change Password (Protected - lets provisioned students replace the college common password after first login)
+app.post('/change-password', authenticateToken, async (req, res) => {
+    const { current_password, new_password } = req.body;
+    if (!current_password || !new_password) {
+        return res.status(400).json({ message: 'Current password and new password are required.' });
+    }
+    if (String(new_password).length < 6) {
+        return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
+    }
+    if (current_password === new_password) {
+        return res.status(400).json({ message: 'New password must be different from the current/common password.' });
+    }
+
+    try {
+        const [rows] = await promiseDb.query('SELECT * FROM users WHERE email = ? LIMIT 1', [req.user.email]);
+        if (!rows || rows.length === 0) {
+            return res.status(404).json({ message: 'User account not found.' });
+        }
+        const user = rows[0];
+        const valid = await bcrypt.compare(current_password, user.password);
+        if (!valid) {
+            return res.status(401).json({ message: 'Current password is incorrect.' });
+        }
+
+        const nextHash = await bcrypt.hash(new_password, 10);
+        await promiseDb.query(
+            'UPDATE users SET password = ?, must_change_password = FALSE WHERE id = ?',
+            [nextHash, user.id]
+        );
+
+        const resolvedRollNo = user.roll_no || '';
+        const token = jwt.sign(
+            {
+                id: user.id,
+                email: user.email,
+                roll_no: resolvedRollNo,
+                user_type: user.user_type || 'college_student',
+                college_name: user.college_name || null,
+                must_change_password: false,
+                name: user.name,
+                role: user.role || 'student',
+                status: user.status
+            },
+            SECRET_KEY,
+            { expiresIn: "24h" }
+        );
+
+        res.json({
+            message: 'Password updated successfully! You can now sign in with your personal password.',
+            token,
+            user: {
+                id: user.id,
+                email: user.email,
+                roll_no: resolvedRollNo,
+                user_type: user.user_type || 'college_student',
+                college_name: user.college_name || null,
+                must_change_password: false,
+                name: user.name,
+                role: user.role || 'student',
+                status: user.status
+            }
+        });
+    } catch (err) {
+        console.error('Change password error:', err);
+        res.status(500).json({ message: 'Failed to update password.' });
     }
 });
 
@@ -633,6 +821,16 @@ app.post('/profile', authenticateToken, async (req, res) => {
         }
 
         const cleanRoll = (reg_no || '').trim().toUpperCase() || null;
+        const lockedRoll = (existingUser.roll_no || existingProfile?.reg_no || '').trim().toUpperCase();
+
+        // Mail ID (taken from JWT) and existing Roll Number cannot be modified by students after registration
+        if (req.user.role !== 'admin' && lockedRoll && cleanRoll && cleanRoll !== lockedRoll) {
+            return res.status(403).json({
+                message: 'Mail ID and Roll Number are locked and cannot be modified after account creation.'
+            });
+        }
+
+        const effectiveRoll = (req.user.role !== 'admin' && lockedRoll) ? lockedRoll : (cleanRoll || lockedRoll || null);
 
         if (existingProfile) {
             const updateQuery = `
@@ -642,7 +840,7 @@ app.post('/profile', authenticateToken, async (req, res) => {
             `;
             await promiseDb.query(updateQuery, [
                 student_name,
-                cleanRoll,
+                effectiveRoll,
                 cleanType,
                 cleanCollege,
                 department || null,
@@ -660,7 +858,7 @@ app.post('/profile', authenticateToken, async (req, res) => {
             await promiseDb.query(insertQuery, [
                 email,
                 student_name,
-                cleanRoll,
+                effectiveRoll,
                 cleanType,
                 cleanCollege,
                 department || null,
@@ -672,13 +870,13 @@ app.post('/profile', authenticateToken, async (req, res) => {
 
         await promiseDb.query(
             'UPDATE users SET name = COALESCE(NULLIF(?, \'\'), name), roll_no = ?, user_type = ?, college_name = ? WHERE email = ?',
-            [student_name || '', cleanRoll, cleanType, cleanCollege, email]
+            [student_name || '', effectiveRoll, cleanType, cleanCollege, email]
         ).catch(() => {});
 
-        if (cleanType === 'college_student' && cleanCollege && cleanRoll) {
+        if (cleanType === 'college_student' && cleanCollege && effectiveRoll) {
             await upsertCollegeStudentRecord({
                 collegeName: cleanCollege,
-                rollNo: cleanRoll,
+                rollNo: effectiveRoll,
                 studentName: student_name || existingUser.name || '',
                 email,
                 department: department || null,
@@ -693,7 +891,7 @@ app.post('/profile', authenticateToken, async (req, res) => {
             profile: {
                 email,
                 student_name: student_name || existingUser.name || '',
-                reg_no: cleanRoll || '',
+                reg_no: effectiveRoll || '',
                 user_type: cleanType,
                 college_name: cleanCollege || '',
                 department: department || '',
@@ -722,6 +920,7 @@ app.get('/profile/:email', authenticateToken, async (req, res) => {
                 COALESCE(NULLIF(p.reg_no, ''), u.roll_no) AS reg_no,
                 COALESCE(NULLIF(p.user_type, ''), u.user_type, 'college_student') AS user_type,
                 COALESCE(NULLIF(p.college_name, ''), u.college_name) AS college_name,
+                u.must_change_password,
                 p.department,
                 p.year,
                 p.phone,
@@ -1562,12 +1761,17 @@ app.get('/admin/colleges', authenticateToken, requireAdmin, async (req, res) => 
             GROUP BY college_name
         `);
 
+        const [collegeSecrets] = await promiseDb.query('SELECT college_name FROM colleges');
+        const configuredColleges = new Set((collegeSecrets || []).map((c) => String(c.college_name || '').trim().toLowerCase()));
+
         const collegeMap = new Map();
         for (const row of rosterStats) {
-            collegeMap.set(row.college_name.toLowerCase(), {
+            const key = row.college_name.toLowerCase();
+            collegeMap.set(key, {
                 college_name: row.college_name,
                 total_students: Number(row.total_students) || 0,
                 registered_accounts: 0,
+                has_common_password: configuredColleges.has(key),
                 departments: {
                     IT: Number(row.it_count) || 0,
                     CSE: Number(row.cse_count) || 0,
@@ -1588,6 +1792,7 @@ app.get('/admin/colleges', authenticateToken, requireAdmin, async (req, res) => 
                     college_name: acc.college_name,
                     total_students: 0,
                     registered_accounts: Number(acc.registered_accounts) || 0,
+                    has_common_password: configuredColleges.has(key),
                     departments: { IT: 0, CSE: 0, ECE: 0, EEE: 0, MECH: 0 },
                 });
             }
@@ -1597,6 +1802,40 @@ app.get('/admin/colleges', authenticateToken, requireAdmin, async (req, res) => 
     } catch (e) {
         console.error('Error loading colleges summary:', e);
         res.status(500).json({ message: 'Error loading per-college databases.' });
+    }
+});
+
+// Configure or rotate the common default password for a college
+app.post('/admin/colleges/common-password', authenticateToken, requireAdmin, async (req, res) => {
+    const { college_name, common_password, reset_unmodified_students = true } = req.body;
+    if (!college_name || !common_password) {
+        return res.status(400).json({ message: 'College name and common password are required.' });
+    }
+
+    try {
+        const cleanCollege = String(college_name).trim();
+        const passwordHash = await resolveCollegePasswordHash({
+            collegeName: cleanCollege,
+            commonPassword: common_password,
+            requirePassword: true,
+        });
+
+        const [rosterRows] = await promiseDb.query(
+            'SELECT * FROM college_students WHERE LOWER(college_name) = LOWER(?)',
+            [cleanCollege]
+        );
+        const provisioned = await provisionCollegeStudentLogins(rosterRows || [], passwordHash, {
+            resetPendingPasswords: Boolean(reset_unmodified_students),
+        });
+
+        res.json({
+            message: `Updated common password for ${cleanCollege} and synced ${provisioned} student login accounts.`,
+            college_name: cleanCollege,
+            synced_accounts: provisioned,
+        });
+    } catch (e) {
+        const status = e.statusCode || 500;
+        res.status(status).json({ message: e.message || 'Failed to update college common password.' });
     }
 });
 
@@ -1638,7 +1877,7 @@ app.get('/admin/college-students', authenticateToken, requireAdmin, async (req, 
     }
 });
 
-// Add or update a single student in a college's database
+// Add or update a single student in a college's database + provision portal login with common college password
 app.post('/admin/college-students', authenticateToken, requireAdmin, async (req, res) => {
     const {
         college_name,
@@ -1652,18 +1891,32 @@ app.post('/admin/college-students', authenticateToken, requireAdmin, async (req,
         cgpa = '',
         attendance_pct = '',
         status = 'active',
+        common_password = '',
     } = req.body;
 
-    if (!college_name || !roll_no || !student_name) {
-        return res.status(400).json({ message: 'College name, roll number, and student name are required.' });
+    if (!college_name || !roll_no || !student_name || !email) {
+        return res.status(400).json({
+            message: 'College name, roll number, student name, and campus email are required so the student can log in.'
+        });
     }
 
     try {
+        const cleanCollege = college_name.trim();
+        const cleanRoll = roll_no.trim().toUpperCase();
+        const cleanName = student_name.trim();
+        const cleanEmail = email.trim().toLowerCase();
+
+        const passwordHash = await resolveCollegePasswordHash({
+            collegeName: cleanCollege,
+            commonPassword: common_password,
+            requirePassword: true,
+        });
+
         await upsertCollegeStudentRecord({
-            collegeName: college_name,
-            rollNo: roll_no,
-            studentName: student_name.trim(),
-            email: (email || '').trim().toLowerCase() || null,
+            collegeName: cleanCollege,
+            rollNo: cleanRoll,
+            studentName: cleanName,
+            email: cleanEmail,
             department: (department || 'IT').trim(),
             year: (year || '').trim() || null,
             section: (section || '').trim() || null,
@@ -1673,16 +1926,32 @@ app.post('/admin/college-students', authenticateToken, requireAdmin, async (req,
             status: (status || 'active').trim(),
             overwriteExisting: true,
         });
-        res.status(201).json({ message: `Saved ${roll_no.trim().toUpperCase()} to ${college_name.trim()} database.` });
+
+        await provisionCollegeStudentLogins([
+            {
+                college_name: cleanCollege,
+                roll_no: cleanRoll,
+                student_name: cleanName,
+                email: cleanEmail,
+                department: (department || 'IT').trim(),
+                year: (year || '').trim() || null,
+                phone: (phone || '').trim() || null,
+            },
+        ], passwordHash);
+
+        res.status(201).json({
+            message: `Saved ${cleanRoll} to ${cleanCollege} database and provisioned login access with the college common password.`
+        });
     } catch (e) {
         console.error('Error saving college student:', e);
-        res.status(500).json({ message: 'Error saving student record to college database.' });
+        const statusCode = e.statusCode || 500;
+        res.status(statusCode).json({ message: e.message || 'Error saving student record to college database.' });
     }
 });
 
-// Bulk CSV import for a college student database
+// Bulk CSV import for a college student database + batch common-password login provisioning
 app.post('/admin/college-students/bulk', authenticateToken, requireAdmin, async (req, res) => {
-    const { college_name = '', students = [] } = req.body;
+    const { college_name = '', students = [], common_password = '' } = req.body;
     if (!Array.isArray(students) || students.length === 0) {
         return res.status(400).json({ message: 'Provide a non-empty students array for import.' });
     }
@@ -1691,31 +1960,60 @@ app.post('/admin/college-students/bulk', authenticateToken, requireAdmin, async 
     }
 
     const sanitized = [];
+    const rosterObjects = [];
     for (const row of students) {
         const cName = String(row.college_name || college_name || '').trim();
         const rNo = String(row.roll_no || row.reg_no || '').trim().toUpperCase();
         const sName = String(row.student_name || row.name || '').trim();
-        if (!cName || !rNo || !sName) continue;
+        const sEmail = String(row.email || '').trim().toLowerCase();
+        if (!cName || !rNo || !sName || !sEmail) continue;
+        const dept = String(row.department || 'IT').trim() || 'IT';
+        const yr = String(row.year || '').trim() || null;
+        const sec = String(row.section || '').trim() || null;
+        const ph = String(row.phone || '').trim() || null;
         sanitized.push([
             cName,
             rNo,
             sName,
-            String(row.email || '').trim().toLowerCase() || null,
-            String(row.department || 'IT').trim() || 'IT',
-            String(row.year || '').trim() || null,
-            String(row.section || '').trim() || null,
-            String(row.phone || '').trim() || null,
+            sEmail,
+            dept,
+            yr,
+            sec,
+            ph,
             row.cgpa !== undefined && row.cgpa !== null && String(row.cgpa).trim() !== '' ? String(row.cgpa).trim() : null,
             row.attendance_pct !== undefined && row.attendance_pct !== null && String(row.attendance_pct).trim() !== '' ? String(row.attendance_pct).trim() : null,
             String(row.status || 'active').trim() || 'active',
         ]);
+        rosterObjects.push({
+            college_name: cName,
+            roll_no: rNo,
+            student_name: sName,
+            email: sEmail,
+            department: dept,
+            year: yr,
+            phone: ph,
+        });
     }
 
     if (sanitized.length === 0) {
-        return res.status(400).json({ message: 'No valid student rows found (requires college_name, roll_no, and student_name).' });
+        return res.status(400).json({ message: 'No valid student rows found (requires college_name, roll_no, student_name, and email).' });
     }
 
     try {
+        // Resolve/store common password hash per distinct college in batch
+        const hashByCollege = new Map();
+        for (const obj of rosterObjects) {
+            const key = obj.college_name.toLowerCase();
+            if (!hashByCollege.has(key)) {
+                const h = await resolveCollegePasswordHash({
+                    collegeName: obj.college_name,
+                    commonPassword: common_password,
+                    requirePassword: true,
+                });
+                hashByCollege.set(key, h);
+            }
+        }
+
         const placeholders = sanitized.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
         const flatValues = sanitized.flat();
 
@@ -1756,13 +2054,19 @@ app.post('/admin/college-students/bulk', authenticateToken, requireAdmin, async 
             );
         }
 
+        for (const [key, h] of hashByCollege.entries()) {
+            const batchForCollege = rosterObjects.filter((r) => r.college_name.toLowerCase() === key);
+            await provisionCollegeStudentLogins(batchForCollege, h);
+        }
+
         res.status(201).json({
-            message: `Imported ${sanitized.length} student records successfully.`,
+            message: `Imported ${sanitized.length} student records and provisioned login accounts successfully.`,
             imported: sanitized.length,
         });
     } catch (e) {
         console.error('Bulk college student import error:', e);
-        res.status(500).json({ message: 'Error importing college student CSV batch.' });
+        const statusCode = e.statusCode || 500;
+        res.status(statusCode).json({ message: e.message || 'Error importing college student CSV batch.' });
     }
 });
 

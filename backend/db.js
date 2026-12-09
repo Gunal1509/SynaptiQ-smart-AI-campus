@@ -72,6 +72,11 @@ let pgPool = null;
 let mysqlPromisePool = null;
 
 if (isPostgres) {
+    try {
+        require('dns').setDefaultResultOrder('ipv4first');
+    } catch (_) {
+        // Ignore on runtimes that do not support setDefaultResultOrder
+    }
     const rejectUnauthorized =
         String(process.env.PG_SSL_REJECT_UNAUTHORIZED || 'false').trim().toLowerCase() === 'true';
     const disableSsl = String(process.env.PG_SSL || '').trim().toLowerCase() === 'false';
@@ -145,6 +150,7 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
             user_type VARCHAR(30) DEFAULT 'college_student',
             college_name VARCHAR(255) NULL,
             password VARCHAR(255) NOT NULL,
+            must_change_password BOOLEAN DEFAULT FALSE,
             role VARCHAR(20) DEFAULT 'student',
             status VARCHAR(20) DEFAULT 'approved',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -201,9 +207,19 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
     `);
     await pgPool.query(`CREATE INDEX IF NOT EXISTS idx_college_students_college ON college_students (college_name, department)`);
 
+    await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS colleges (
+            id SERIAL PRIMARY KEY,
+            college_name VARCHAR(255) NOT NULL UNIQUE,
+            common_password_hash VARCHAR(255) NOT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
     // Safe additive column migrations for existing PostgreSQL deployments
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS user_type VARCHAR(30) DEFAULT 'college_student'`);
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS college_name VARCHAR(255) NULL`);
+    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE`);
     await pgPool.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS user_type VARCHAR(30) DEFAULT 'college_student'`);
     await pgPool.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS college_name VARCHAR(255) NULL`);
 
@@ -328,6 +344,7 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
             user_type VARCHAR(30) DEFAULT 'college_student',
             college_name VARCHAR(255) NULL,
             password VARCHAR(255) NOT NULL,
+            must_change_password BOOLEAN DEFAULT FALSE,
             role VARCHAR(20) DEFAULT 'student',
             status VARCHAR(20) DEFAULT 'approved',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -410,6 +427,14 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
         )
     `);
     await mysqlPromisePool.query(`
+        CREATE TABLE IF NOT EXISTS colleges (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            college_name VARCHAR(255) NOT NULL UNIQUE,
+            common_password_hash VARCHAR(255) NOT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+    `);
+    await mysqlPromisePool.query(`
         CREATE TABLE IF NOT EXISTS system_settings (
             setting_key VARCHAR(100) PRIMARY KEY,
             setting_value VARCHAR(255) NOT NULL,
@@ -429,6 +454,10 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
     const [userCollegeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM users LIKE 'college_name'");
     if (!userCollegeCol || userCollegeCol.length === 0) {
         await mysqlPromisePool.query('ALTER TABLE users ADD COLUMN college_name VARCHAR(255) NULL AFTER user_type');
+    }
+    const [mustChangeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM users LIKE 'must_change_password'");
+    if (!mustChangeCol || mustChangeCol.length === 0) {
+        await mysqlPromisePool.query('ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT FALSE AFTER password');
     }
     const [profTypeCol] = await mysqlPromisePool.query("SHOW COLUMNS FROM student_profiles LIKE 'user_type'");
     if (!profTypeCol || profTypeCol.length === 0) {

@@ -88,6 +88,8 @@ function Login({ setuser }) {
 
         if (portalType === 'college' || ['admin', 'college'].includes(userObj.role)) {
           navigate(portalType === 'college' ? '/admin' : '/dashboard');
+        } else if (userObj.must_change_password) {
+          navigate('/profiles?setup=1');
         } else {
           navigate('/dashboard');
         }

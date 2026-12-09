@@ -354,6 +354,17 @@ const Layout = ({ children }) => {
 
         {/* Dynamic Page Content */}
         <main className="flex-grow-1 p-3 p-md-4 p-xl-5">
+          {currentUser?.must_change_password && (
+            <div className="alert alert-warning border-warning-subtle rounded-4 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 mb-4 shadow-xs" role="alert">
+              <div className="small">
+                <i className="bi bi-shield-exclamation me-2 fw-bold"></i>
+                <strong>First Login Security Notice:</strong> You signed in with your college&apos;s common password. Update your personal password and review your profile details (Mail ID & Roll Number remain locked).
+              </div>
+              <NavLink to="/profiles?setup=1" className="btn btn-sm btn-warning text-dark fw-semibold rounded-3 text-nowrap">
+                Update Password
+              </NavLink>
+            </div>
+          )}
           {children}
         </main>
       </div>
