@@ -46,6 +46,28 @@ function AdminPortal() {
   const [dbData, setDbData] = useState(null);
   const [activeDbTab, setActiveDbTab] = useState('mysql_users');
 
+  // Per-College Student Databases State
+  const [collegesList, setCollegesList] = useState([]);
+  const [selectedCollege, setSelectedCollege] = useState('');
+  const [collegeStudents, setCollegeStudents] = useState([]);
+  const [collegeDeptFilter, setCollegeDeptFilter] = useState('all');
+  const [collegeYearFilter, setCollegeYearFilter] = useState('all');
+  const [collegeSearch, setCollegeSearch] = useState('');
+  const [collegeAppliedSearch, setCollegeAppliedSearch] = useState('');
+  const [collegeLoading, setCollegeLoading] = useState(false);
+  const [newStudentForm, setNewStudentForm] = useState({
+    college_name: '',
+    roll_no: '',
+    student_name: '',
+    email: '',
+    department: 'IT',
+    year: '1st Year',
+    section: 'IT-A',
+    phone: '',
+    cgpa: '',
+    attendance_pct: ''
+  });
+
   // System Settings State
   const [settings, setSettings] = useState({
     require_admin_approval: 'false',
@@ -77,7 +99,7 @@ function AdminPortal() {
   const fetchAllData = async () => {
     setLoading(true);
     try {
-      const [statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes] = await Promise.all([
+      const [statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes, collegesRes] = await Promise.all([
         nodeApi.get('/admin/stats').catch(() => ({ data: null })),
         nodeApi.get('/admin/users').catch(() => ({ data: [] })),
         nodeApi.get('/admin/login-activity').catch(() => ({ data: [] })),
@@ -86,6 +108,7 @@ function AdminPortal() {
         nodeApi.get('/admin/settings').catch(() => ({ data: [] })),
         nodeApi.get('/admin/issues').catch(() => ({ data: [] })),
         nodeApi.get('/admin/leaves').catch(() => ({ data: [] })),
+        nodeApi.get('/admin/colleges').catch(() => ({ data: [] })),
       ]);
 
       if (statsRes.data) setStats(statsRes.data);
@@ -95,6 +118,12 @@ function AdminPortal() {
       if (annRes.data) setAnnouncements(annRes.data);
       if (Array.isArray(issuesRes.data)) setIssues(issuesRes.data);
       if (Array.isArray(leavesRes.data)) setLeaves(leavesRes.data);
+      if (Array.isArray(collegesRes.data)) {
+        setCollegesList(collegesRes.data);
+        if (!selectedCollege && collegesRes.data.length > 0) {
+          setSelectedCollege(collegesRes.data[0].college_name);
+        }
+      }
 
       if (setRes.data && Array.isArray(setRes.data)) {
         const setMap = {};
@@ -122,8 +151,9 @@ function AdminPortal() {
       nodeApi.get('/admin/settings').catch(() => ({ data: [] })),
       nodeApi.get('/admin/issues').catch(() => ({ data: [] })),
       nodeApi.get('/admin/leaves').catch(() => ({ data: [] })),
+      nodeApi.get('/admin/colleges').catch(() => ({ data: [] })),
     ])
-      .then(([statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes]) => {
+      .then(([statsRes, usersRes, logsRes, notifsRes, annRes, setRes, issuesRes, leavesRes, collegesRes]) => {
         if (cancelled) return;
         if (statsRes.data) setStats(statsRes.data);
         if (usersRes.data) setUsers(usersRes.data);
@@ -132,6 +162,12 @@ function AdminPortal() {
         if (annRes.data) setAnnouncements(annRes.data);
         if (Array.isArray(issuesRes.data)) setIssues(issuesRes.data);
         if (Array.isArray(leavesRes.data)) setLeaves(leavesRes.data);
+        if (Array.isArray(collegesRes.data)) {
+          setCollegesList(collegesRes.data);
+          if (collegesRes.data.length > 0) {
+            setSelectedCollege((prev) => prev || collegesRes.data[0].college_name);
+          }
+        }
         if (setRes.data && Array.isArray(setRes.data)) {
           const setMap = {};
           setRes.data.forEach((s) => {
@@ -161,6 +197,184 @@ function AdminPortal() {
       if (res.data) setDbData(res.data);
     } catch (err) {
       console.error('Failed to load database explorer data:', err);
+    }
+  };
+
+  // Load Student Directory for Selected College
+  const fetchCollegeStudents = async (college = selectedCollege, dept = collegeDeptFilter, yr = collegeYearFilter, q = collegeSearch) => {
+    setCollegeLoading(true);
+    try {
+      const [colRes, stuRes] = await Promise.all([
+        nodeApi.get('/admin/colleges'),
+        nodeApi.get('/admin/college-students', {
+          params: {
+            college_name: college || 'all',
+            department: dept,
+            year: yr,
+            search: q,
+            limit: 300,
+          },
+        }),
+      ]);
+      if (Array.isArray(colRes.data)) setCollegesList(colRes.data);
+      if (Array.isArray(stuRes.data)) setCollegeStudents(stuRes.data);
+    } catch (err) {
+      console.error('Failed to load college students:', err);
+      showToast('Failed to load per-college student records.', 'danger');
+    } finally {
+      setCollegeLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'colleges') return;
+    let cancelled = false;
+    Promise.all([
+      nodeApi.get('/admin/colleges'),
+      nodeApi.get('/admin/college-students', {
+        params: {
+          college_name: selectedCollege || 'all',
+          department: collegeDeptFilter,
+          year: collegeYearFilter,
+          search: collegeAppliedSearch,
+          limit: 300,
+        },
+      }),
+    ])
+      .then(([colRes, stuRes]) => {
+        if (cancelled) return;
+        if (Array.isArray(colRes.data)) setCollegesList(colRes.data);
+        if (Array.isArray(stuRes.data)) setCollegeStudents(stuRes.data);
+      })
+      .catch((err) => {
+        if (!cancelled) console.error('Failed to load college students:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, selectedCollege, collegeDeptFilter, collegeYearFilter, collegeAppliedSearch]);
+
+  const handleAddCollegeStudent = async (e) => {
+    e.preventDefault();
+    const targetCollege = (newStudentForm.college_name || selectedCollege || '').trim();
+    if (!targetCollege || !newStudentForm.roll_no.trim() || !newStudentForm.student_name.trim()) {
+      showToast('College name, roll number, and student name are required.', 'danger');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await nodeApi.post('/admin/college-students', {
+        ...newStudentForm,
+        college_name: targetCollege,
+      });
+      showToast(res.data.message || 'Student added to college database.');
+      setSelectedCollege(targetCollege);
+      setNewStudentForm({
+        college_name: targetCollege,
+        roll_no: '',
+        student_name: '',
+        email: '',
+        department: 'IT',
+        year: '1st Year',
+        section: 'IT-A',
+        phone: '',
+        cgpa: '',
+        attendance_pct: ''
+      });
+      await fetchCollegeStudents(targetCollege, collegeDeptFilter, collegeYearFilter, collegeSearch);
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Error saving student record.', 'danger');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleCollegeCsvUpload = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const targetCollege = (newStudentForm.college_name || selectedCollege || '').trim();
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const text = String(ev.target?.result || '');
+        const lines = text.split(/\r?\n/).filter((l) => l.trim());
+        if (lines.length < 2) {
+          showToast('CSV file must include a header row and at least 1 student row.', 'danger');
+          return;
+        }
+        const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+        const parsed = lines.slice(1).map((line) => {
+          const cols = [];
+          let cur = '';
+          let inQ = false;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"') inQ = !inQ;
+            else if (ch === ',' && !inQ) {
+              cols.push(cur.trim());
+              cur = '';
+            } else {
+              cur += ch;
+            }
+          }
+          cols.push(cur.trim());
+          const obj = {};
+          headers.forEach((h, idx) => {
+            obj[h] = cols[idx] || '';
+          });
+          return obj;
+        });
+
+        setActionLoading(true);
+        const res = await nodeApi.post('/admin/college-students/bulk', {
+          college_name: targetCollege,
+          students: parsed,
+        });
+        showToast(res.data.message || 'CSV imported into college database.');
+        const importedCollege = parsed[0]?.college_name || targetCollege;
+        if (importedCollege) setSelectedCollege(importedCollege);
+        await fetchCollegeStudents(importedCollege || selectedCollege, collegeDeptFilter, collegeYearFilter, collegeSearch);
+      } catch (err) {
+        showToast(err.response?.data?.message || 'CSV import failed.', 'danger');
+      } finally {
+        setActionLoading(false);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleExportCollegeCsv = () => {
+    if (!collegeStudents.length) {
+      showToast('No student rows to export.', 'warning');
+      return;
+    }
+    const headers = ['college_name', 'roll_no', 'student_name', 'email', 'department', 'year', 'section', 'phone', 'cgpa', 'attendance_pct', 'status'];
+    const escapeCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvLines = [
+      headers.join(','),
+      ...collegeStudents.map((s) => headers.map((h) => escapeCell(s[h])).join(',')),
+    ];
+    const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(selectedCollege || 'all_colleges').toLowerCase().replace(/[^a-z0-9]+/g, '_')}_students.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteCollegeStudent = async (id) => {
+    setActionLoading(true);
+    try {
+      await nodeApi.delete(`/admin/college-students/${id}`);
+      showToast('Removed student from college database.');
+      await fetchCollegeStudents(selectedCollege, collegeDeptFilter, collegeYearFilter, collegeSearch);
+    } catch {
+      showToast('Failed to delete student record.', 'danger');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -609,6 +823,14 @@ function AdminPortal() {
                   onClick={() => setActiveTab('notifications')}
                 >
                   <i className="bi bi-send-check me-2"></i> Send Notification
+                </button>
+              </li>
+              <li className="nav-item">
+                <button
+                  className={`nav-link text-start text-sm-center rounded-3 fw-semibold py-2 px-3 ${activeTab === 'colleges' ? 'active shadow-sm' : 'text-secondary'}`}
+                  onClick={() => setActiveTab('colleges')}
+                >
+                  <i className="bi bi-buildings me-2"></i> College Student DB ({collegesList.length})
                 </button>
               </li>
               <li className="nav-item">
@@ -1724,6 +1946,320 @@ function AdminPortal() {
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ----------------------------------------------------------- */}
+        {/* TAB 6A: PER-COLLEGE STUDENT DATABASES */}
+        {/* ----------------------------------------------------------- */}
+        {activeTab === 'colleges' && (
+          <div className="d-flex flex-column gap-4">
+            {/* College Cards Grid */}
+            <div className="row g-3">
+              {collegesList.map((col) => {
+                const isSelected = selectedCollege === col.college_name;
+                return (
+                  <div className="col-md-6 col-xl-4" key={col.college_name}>
+                    <div
+                      className={`card h-100 rounded-4 p-3 border ${
+                        isSelected ? 'border-primary bg-primary-subtle bg-opacity-25 shadow-sm' : 'border-light bg-white shadow-xs'
+                      }`}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setSelectedCollege(col.college_name)}
+                    >
+                      <div className="d-flex justify-content-between align-items-start gap-2 mb-2">
+                        <div className="fw-bold text-dark">{col.college_name}</div>
+                        <span className={`badge rounded-pill ${isSelected ? 'bg-primary text-white' : 'bg-light text-dark border'}`}>
+                          {col.total_students} students
+                        </span>
+                      </div>
+                      <div className="d-flex flex-wrap gap-1 mb-2">
+                        {Object.entries(col.departments || {}).map(([dept, cnt]) =>
+                          cnt > 0 ? (
+                            <span key={dept} className="badge bg-white text-secondary border small">
+                              {dept}: {cnt}
+                            </span>
+                          ) : null
+                        )}
+                      </div>
+                      <div className="text-muted small">
+                        <i className="bi bi-person-check me-1"></i>
+                        {col.registered_accounts || 0} portal accounts linked
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="row g-4">
+              {/* Add Student / Import CSV for Selected College */}
+              <div className="col-lg-4">
+                <div className="card shadow-xs border-0 rounded-4 p-4 bg-white">
+                  <div className="d-flex justify-content-between align-items-center mb-3">
+                    <div>
+                      <h5 className="fw-bold text-dark mb-0">Add / Import Student</h5>
+                      <small className="text-muted">Update any college&apos;s student database</small>
+                    </div>
+                    <label className="btn btn-sm btn-outline-primary rounded-3 mb-0" style={{ cursor: 'pointer' }}>
+                      <i className="bi bi-file-earmark-spreadsheet me-1"></i> CSV
+                      <input type="file" accept=".csv" className="d-none" onChange={handleCollegeCsvUpload} />
+                    </label>
+                  </div>
+
+                  <form onSubmit={handleAddCollegeStudent}>
+                    <div className="mb-2">
+                      <label className="form-label small fw-semibold text-dark">College Name</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        list="adminCollegesList"
+                        placeholder={selectedCollege || 'Enter college name'}
+                        value={newStudentForm.college_name || selectedCollege}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, college_name: e.target.value })}
+                        required
+                      />
+                      <datalist id="adminCollegesList">
+                        {collegesList.map((c) => (
+                          <option key={c.college_name} value={c.college_name} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div className="row g-2 mb-2">
+                      <div className="col-6">
+                        <label className="form-label small fw-semibold text-dark">Roll No</label>
+                        <input
+                          type="text"
+                          className="form-control form-control-sm"
+                          placeholder="717826IT101"
+                          value={newStudentForm.roll_no}
+                          onChange={(e) => setNewStudentForm({ ...newStudentForm, roll_no: e.target.value })}
+                          required
+                        />
+                      </div>
+                      <div className="col-6">
+                        <label className="form-label small fw-semibold text-dark">Department</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={newStudentForm.department}
+                          onChange={(e) => setNewStudentForm({ ...newStudentForm, department: e.target.value })}
+                        >
+                          <option value="IT">IT</option>
+                          <option value="CSE">CSE</option>
+                          <option value="ECE">ECE</option>
+                          <option value="EEE">EEE</option>
+                          <option value="MECH">MECH</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="mb-2">
+                      <label className="form-label small fw-semibold text-dark">Student Name</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        placeholder="Full Name"
+                        value={newStudentForm.student_name}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, student_name: e.target.value })}
+                        required
+                      />
+                    </div>
+
+                    <div className="mb-2">
+                      <label className="form-label small fw-semibold text-dark">Campus Email</label>
+                      <input
+                        type="email"
+                        className="form-control form-control-sm"
+                        placeholder="student@college.edu"
+                        value={newStudentForm.email}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, email: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="row g-2 mb-3">
+                      <div className="col-6">
+                        <label className="form-label small fw-semibold text-dark">Year</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={newStudentForm.year}
+                          onChange={(e) => setNewStudentForm({ ...newStudentForm, year: e.target.value })}
+                        >
+                          <option value="1st Year">1st Year</option>
+                          <option value="2nd Year">2nd Year</option>
+                          <option value="3rd Year">3rd Year</option>
+                          <option value="4th Year">4th Year</option>
+                        </select>
+                      </div>
+                      <div className="col-6">
+                        <label className="form-label small fw-semibold text-dark">Phone</label>
+                        <input
+                          type="text"
+                          className="form-control form-control-sm"
+                          placeholder="+91 98..."
+                          value={newStudentForm.phone}
+                          onChange={(e) => setNewStudentForm({ ...newStudentForm, phone: e.target.value })}
+                        />
+                      </div>
+                    </div>
+
+                    <button type="submit" className="btn btn-primary btn-sm w-100 rounded-3 fw-semibold" disabled={actionLoading}>
+                      <i className="bi bi-person-plus me-1"></i> Save to College DB
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              {/* Roster Table */}
+              <div className="col-lg-8">
+                <div className="card shadow-xs border-0 rounded-4 p-4 bg-white">
+                  <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+                    <div>
+                      <h5 className="fw-bold text-dark mb-0">{selectedCollege || 'All Colleges'} — Student Roster</h5>
+                      <small className="text-muted">Showing {collegeStudents.length} records</small>
+                    </div>
+                    <div className="d-flex gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-success rounded-3"
+                        onClick={handleExportCollegeCsv}
+                      >
+                        <i className="bi bi-download me-1"></i> Export CSV
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary rounded-3"
+                        onClick={() => fetchCollegeStudents(selectedCollege, collegeDeptFilter, collegeYearFilter, collegeSearch)}
+                      >
+                        <i className="bi bi-arrow-clockwise"></i>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="row g-2 mb-3">
+                    <div className="col-md-4">
+                      <select
+                        className="form-select form-select-sm"
+                        value={selectedCollege || 'all'}
+                        onChange={(e) => setSelectedCollege(e.target.value === 'all' ? '' : e.target.value)}
+                      >
+                        <option value="all">All Colleges</option>
+                        {collegesList.map((c) => (
+                          <option key={c.college_name} value={c.college_name}>{c.college_name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-md-2">
+                      <select
+                        className="form-select form-select-sm"
+                        value={collegeDeptFilter}
+                        onChange={(e) => setCollegeDeptFilter(e.target.value)}
+                      >
+                        <option value="all">All Depts</option>
+                        <option value="IT">IT</option>
+                        <option value="CSE">CSE</option>
+                        <option value="ECE">ECE</option>
+                        <option value="EEE">EEE</option>
+                        <option value="MECH">MECH</option>
+                      </select>
+                    </div>
+                    <div className="col-md-2">
+                      <select
+                        className="form-select form-select-sm"
+                        value={collegeYearFilter}
+                        onChange={(e) => setCollegeYearFilter(e.target.value)}
+                      >
+                        <option value="all">All Years</option>
+                        <option value="1st Year">1st Year</option>
+                        <option value="2nd Year">2nd Year</option>
+                        <option value="3rd Year">3rd Year</option>
+                        <option value="4th Year">4th Year</option>
+                      </select>
+                    </div>
+                    <div className="col-md-4">
+                      <div className="input-group input-group-sm">
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="Search roll, name, email..."
+                          value={collegeSearch}
+                          onChange={(e) => setCollegeSearch(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              setCollegeAppliedSearch(e.target.value);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => setCollegeAppliedSearch(collegeSearch)}
+                        >
+                          <i className="bi bi-search"></i>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {collegeLoading ? (
+                    <div className="text-center py-5 text-muted small">
+                      <div className="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
+                      Loading college database...
+                    </div>
+                  ) : (
+                    <div className="table-responsive" style={{ maxHeight: '480px', overflowY: 'auto' }}>
+                      <table className="table table-hover align-middle mb-0 small">
+                        <thead className="table-light sticky-top">
+                          <tr className="text-muted text-uppercase">
+                            <th>Roll No</th>
+                            <th>Student</th>
+                            <th>Dept / Year</th>
+                            <th>CGPA / Att.</th>
+                            <th className="text-end">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {collegeStudents.map((stu) => (
+                            <tr key={stu.id}>
+                              <td className="fw-semibold text-primary text-nowrap">{stu.roll_no}</td>
+                              <td>
+                                <div className="fw-semibold text-dark">{stu.student_name}</div>
+                                <div className="text-muted">{stu.email || stu.phone || '—'}</div>
+                              </td>
+                              <td>
+                                <span className="badge bg-light text-dark border me-1">{stu.department || '—'}</span>
+                                <span className="text-muted">{stu.year || ''}</span>
+                              </td>
+                              <td className="text-nowrap">
+                                {stu.cgpa ? `${stu.cgpa} CGPA` : '—'}
+                                {stu.attendance_pct ? ` • ${stu.attendance_pct}%` : ''}
+                              </td>
+                              <td className="text-end">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-danger border-0 rounded-2"
+                                  onClick={() => handleDeleteCollegeStudent(stu.id)}
+                                  title="Delete from college database"
+                                >
+                                  <i className="bi bi-trash"></i>
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {collegeStudents.length === 0 && (
+                            <tr>
+                              <td colSpan="5" className="text-center text-muted py-5">
+                                No students found matching the selected college and filters.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

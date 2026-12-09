@@ -199,6 +199,94 @@ function normalizeUserType(val) {
     return String(val || '').trim().toLowerCase() === 'public' ? 'public' : 'college_student';
 }
 
+// Helper: keep college_students in sync when a college student registers or updates profile
+async function upsertCollegeStudentRecord({
+    collegeName,
+    rollNo,
+    studentName,
+    email,
+    department = null,
+    year = null,
+    section = null,
+    phone = null,
+    cgpa = null,
+    attendancePct = null,
+    status = 'active',
+    overwriteExisting = true,
+}) {
+    if (!collegeName || !rollNo) return;
+    const cleanCollege = String(collegeName).trim();
+    const cleanRoll = String(rollNo).trim().toUpperCase();
+    const [existing] = await promiseDb.query(
+        'SELECT id FROM college_students WHERE LOWER(college_name) = LOWER(?) AND LOWER(roll_no) = LOWER(?) LIMIT 1',
+        [cleanCollege, cleanRoll]
+    );
+    if (existing && existing.length > 0) {
+        if (!overwriteExisting) return;
+        await promiseDb.query(
+            `UPDATE college_students
+             SET student_name = COALESCE(NULLIF(?, ''), student_name),
+                 email = COALESCE(NULLIF(?, ''), email),
+                 department = COALESCE(NULLIF(?, ''), department),
+                 year = COALESCE(NULLIF(?, ''), year),
+                 section = COALESCE(NULLIF(?, ''), section),
+                 phone = COALESCE(NULLIF(?, ''), phone),
+                 cgpa = COALESCE(NULLIF(?, ''), cgpa),
+                 attendance_pct = COALESCE(NULLIF(?, ''), attendance_pct),
+                 status = COALESCE(NULLIF(?, ''), status)
+             WHERE id = ?`,
+            [
+                studentName || '',
+                email || '',
+                department || '',
+                year || '',
+                section || '',
+                phone || '',
+                cgpa || '',
+                attendancePct || '',
+                status || '',
+                existing[0].id,
+            ]
+        );
+    } else {
+        await promiseDb.query(
+            `INSERT INTO college_students
+             (college_name, roll_no, student_name, email, department, year, section, phone, cgpa, attendance_pct, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                cleanCollege,
+                cleanRoll,
+                studentName || cleanRoll,
+                email || null,
+                department || 'IT',
+                year || null,
+                section || null,
+                phone || null,
+                cgpa || null,
+                attendancePct || null,
+                status || 'active',
+            ]
+        );
+    }
+}
+
+// Public Colleges Directory (non-PII summary for Signup / Login / Profile autocomplete)
+app.get('/colleges', async (req, res) => {
+    try {
+        const [rows] = await promiseDb.query(`
+            SELECT college_name, COUNT(*) AS student_count
+            FROM college_students
+            WHERE college_name IS NOT NULL AND TRIM(college_name) != ''
+            GROUP BY college_name
+            ORDER BY student_count DESC, college_name ASC
+        `);
+        res.json(rows || []);
+    } catch (err) {
+        console.error('Error listing colleges:', err);
+        res.status(500).json({ message: 'Error loading colleges directory.' });
+    }
+});
+
 // Verify Token Endpoint
 app.get('/verify-token', authenticateToken, (req, res) => {
     return res.status(200).json({ valid: true, user: req.user });
@@ -251,15 +339,47 @@ app.post('/signup', async (req, res) => {
         const status = (requireApproval === 'true') ? 'pending' : 'approved';
         const role = 'student';
 
-        const [result] = await promiseDb.query(
+        await promiseDb.query(
             'INSERT INTO users (name, email, roll_no, user_type, college_name, password, role, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             [name.trim(), cleanEmail, cleanRoll, resolvedType, cleanCollege, securepass, role, status]
-        );
+        ).then(async ([insertResult]) => {
+            let rosterDept = null;
+            let rosterYear = null;
+            let rosterPhone = null;
 
-        await promiseDb.query(
-            'INSERT IGNORE INTO student_profiles (email, student_name, reg_no, user_type, college_name) VALUES (?, ?, ?, ?, ?)',
-            [cleanEmail, name.trim(), cleanRoll, resolvedType, cleanCollege]
+            if (resolvedType === 'college_student' && cleanCollege && cleanRoll) {
+                const [rosterRows] = await promiseDb.query(
+                    'SELECT department, year, phone FROM college_students WHERE LOWER(college_name) = LOWER(?) AND LOWER(roll_no) = LOWER(?) LIMIT 1',
+                    [cleanCollege, cleanRoll]
+                ).catch(() => [[]]);
+
+                if (rosterRows && rosterRows.length > 0) {
+                    rosterDept = rosterRows[0].department || null;
+                    rosterYear = rosterRows[0].year || null;
+                    rosterPhone = rosterRows[0].phone || null;
+                } else {
+                    await upsertCollegeStudentRecord({
+                        collegeName: cleanCollege,
+                        rollNo: cleanRoll,
+                        studentName: name.trim(),
+                        email: cleanEmail,
+                        overwriteExisting: false,
+                    }).catch(() => {});
+                }
+            }
+
+            await promiseDb.query(
+                'INSERT IGNORE INTO student_profiles (email, student_name, reg_no, user_type, college_name, department, year, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [cleanEmail, name.trim(), cleanRoll, resolvedType, cleanCollege, rosterDept, rosterYear, rosterPhone]
+            );
+            return insertResult;
+        });
+
+        const [createdUserRows] = await promiseDb.query(
+            'SELECT id FROM users WHERE email = ? LIMIT 1',
+            [cleanEmail]
         );
+        const result = { insertId: createdUserRows[0]?.id || null };
 
         if (status === 'pending') {
             return res.status(201).json({
@@ -554,6 +674,19 @@ app.post('/profile', authenticateToken, async (req, res) => {
             'UPDATE users SET name = COALESCE(NULLIF(?, \'\'), name), roll_no = ?, user_type = ?, college_name = ? WHERE email = ?',
             [student_name || '', cleanRoll, cleanType, cleanCollege, email]
         ).catch(() => {});
+
+        if (cleanType === 'college_student' && cleanCollege && cleanRoll) {
+            await upsertCollegeStudentRecord({
+                collegeName: cleanCollege,
+                rollNo: cleanRoll,
+                studentName: student_name || existingUser.name || '',
+                email,
+                department: department || null,
+                year: year || null,
+                phone: phone || null,
+                overwriteExisting: true,
+            }).catch(() => {});
+        }
 
         return res.json({
             message: existingProfile ? 'Profile updated successfully' : 'Profile created successfully',
@@ -1398,6 +1531,252 @@ app.delete('/admin/issues/:id', authenticateToken, requireAdmin, async (req, res
         res.json({ message: 'Issue deleted.' });
     } catch (e) {
         res.status(500).json({ message: 'Error deleting issue' });
+    }
+});
+
+// ==========================================
+// PER-COLLEGE STUDENT DATABASES (ADMIN)
+// ==========================================
+
+// List colleges with student counts and department stats
+app.get('/admin/colleges', authenticateToken, requireAdmin, async (req, res) => {
+    try {
+        const [rosterStats] = await promiseDb.query(`
+            SELECT
+                college_name,
+                COUNT(*) AS total_students,
+                SUM(CASE WHEN UPPER(COALESCE(department, '')) = 'IT' THEN 1 ELSE 0 END) AS it_count,
+                SUM(CASE WHEN UPPER(COALESCE(department, '')) = 'CSE' THEN 1 ELSE 0 END) AS cse_count,
+                SUM(CASE WHEN UPPER(COALESCE(department, '')) = 'ECE' THEN 1 ELSE 0 END) AS ece_count,
+                SUM(CASE WHEN UPPER(COALESCE(department, '')) = 'EEE' THEN 1 ELSE 0 END) AS eee_count,
+                SUM(CASE WHEN UPPER(COALESCE(department, '')) = 'MECH' THEN 1 ELSE 0 END) AS mech_count
+            FROM college_students
+            GROUP BY college_name
+            ORDER BY total_students DESC, college_name ASC
+        `);
+
+        const [accountCounts] = await promiseDb.query(`
+            SELECT college_name, COUNT(*) AS registered_accounts
+            FROM users
+            WHERE college_name IS NOT NULL AND TRIM(college_name) != ''
+            GROUP BY college_name
+        `);
+
+        const collegeMap = new Map();
+        for (const row of rosterStats) {
+            collegeMap.set(row.college_name.toLowerCase(), {
+                college_name: row.college_name,
+                total_students: Number(row.total_students) || 0,
+                registered_accounts: 0,
+                departments: {
+                    IT: Number(row.it_count) || 0,
+                    CSE: Number(row.cse_count) || 0,
+                    ECE: Number(row.ece_count) || 0,
+                    EEE: Number(row.eee_count) || 0,
+                    MECH: Number(row.mech_count) || 0,
+                },
+            });
+        }
+
+        for (const acc of accountCounts) {
+            const key = String(acc.college_name || '').trim().toLowerCase();
+            if (!key) continue;
+            if (collegeMap.has(key)) {
+                collegeMap.get(key).registered_accounts = Number(acc.registered_accounts) || 0;
+            } else {
+                collegeMap.set(key, {
+                    college_name: acc.college_name,
+                    total_students: 0,
+                    registered_accounts: Number(acc.registered_accounts) || 0,
+                    departments: { IT: 0, CSE: 0, ECE: 0, EEE: 0, MECH: 0 },
+                });
+            }
+        }
+
+        res.json(Array.from(collegeMap.values()));
+    } catch (e) {
+        console.error('Error loading colleges summary:', e);
+        res.status(500).json({ message: 'Error loading per-college databases.' });
+    }
+});
+
+// Query student records for a selected college
+app.get('/admin/college-students', authenticateToken, requireAdmin, async (req, res) => {
+    const { college_name = '', department = 'all', year = 'all', search = '', limit = 200 } = req.query;
+
+    try {
+        let sql = 'SELECT * FROM college_students WHERE 1=1';
+        const params = [];
+
+        if (college_name && college_name.trim() && college_name.trim().toLowerCase() !== 'all') {
+            sql += ' AND LOWER(college_name) = LOWER(?)';
+            params.push(college_name.trim());
+        }
+        if (department && department !== 'all') {
+            sql += ' AND UPPER(COALESCE(department, \'\')) = UPPER(?)';
+            params.push(department.trim());
+        }
+        if (year && year !== 'all') {
+            sql += ' AND LOWER(COALESCE(year, \'\')) = LOWER(?)';
+            params.push(year.trim());
+        }
+        if (search && search.trim()) {
+            const q = `%${search.trim()}%`;
+            sql += ' AND (student_name LIKE ? OR roll_no LIKE ? OR email LIKE ? OR phone LIKE ?)';
+            params.push(q, q, q, q);
+        }
+
+        const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 500);
+        sql += ' ORDER BY college_name ASC, year ASC, roll_no ASC LIMIT ?';
+        params.push(parsedLimit);
+
+        const [rows] = await promiseDb.query(sql, params);
+        res.json(rows || []);
+    } catch (e) {
+        console.error('Error querying college students:', e);
+        res.status(500).json({ message: 'Error loading college student database.' });
+    }
+});
+
+// Add or update a single student in a college's database
+app.post('/admin/college-students', authenticateToken, requireAdmin, async (req, res) => {
+    const {
+        college_name,
+        roll_no,
+        student_name,
+        email = '',
+        department = 'IT',
+        year = '1st Year',
+        section = '',
+        phone = '',
+        cgpa = '',
+        attendance_pct = '',
+        status = 'active',
+    } = req.body;
+
+    if (!college_name || !roll_no || !student_name) {
+        return res.status(400).json({ message: 'College name, roll number, and student name are required.' });
+    }
+
+    try {
+        await upsertCollegeStudentRecord({
+            collegeName: college_name,
+            rollNo: roll_no,
+            studentName: student_name.trim(),
+            email: (email || '').trim().toLowerCase() || null,
+            department: (department || 'IT').trim(),
+            year: (year || '').trim() || null,
+            section: (section || '').trim() || null,
+            phone: (phone || '').trim() || null,
+            cgpa: cgpa !== undefined && cgpa !== null ? String(cgpa).trim() : null,
+            attendancePct: attendance_pct !== undefined && attendance_pct !== null ? String(attendance_pct).trim() : null,
+            status: (status || 'active').trim(),
+            overwriteExisting: true,
+        });
+        res.status(201).json({ message: `Saved ${roll_no.trim().toUpperCase()} to ${college_name.trim()} database.` });
+    } catch (e) {
+        console.error('Error saving college student:', e);
+        res.status(500).json({ message: 'Error saving student record to college database.' });
+    }
+});
+
+// Bulk CSV import for a college student database
+app.post('/admin/college-students/bulk', authenticateToken, requireAdmin, async (req, res) => {
+    const { college_name = '', students = [] } = req.body;
+    if (!Array.isArray(students) || students.length === 0) {
+        return res.status(400).json({ message: 'Provide a non-empty students array for import.' });
+    }
+    if (students.length > 500) {
+        return res.status(400).json({ message: 'Maximum 500 student rows per bulk upload batch.' });
+    }
+
+    const sanitized = [];
+    for (const row of students) {
+        const cName = String(row.college_name || college_name || '').trim();
+        const rNo = String(row.roll_no || row.reg_no || '').trim().toUpperCase();
+        const sName = String(row.student_name || row.name || '').trim();
+        if (!cName || !rNo || !sName) continue;
+        sanitized.push([
+            cName,
+            rNo,
+            sName,
+            String(row.email || '').trim().toLowerCase() || null,
+            String(row.department || 'IT').trim() || 'IT',
+            String(row.year || '').trim() || null,
+            String(row.section || '').trim() || null,
+            String(row.phone || '').trim() || null,
+            row.cgpa !== undefined && row.cgpa !== null && String(row.cgpa).trim() !== '' ? String(row.cgpa).trim() : null,
+            row.attendance_pct !== undefined && row.attendance_pct !== null && String(row.attendance_pct).trim() !== '' ? String(row.attendance_pct).trim() : null,
+            String(row.status || 'active').trim() || 'active',
+        ]);
+    }
+
+    if (sanitized.length === 0) {
+        return res.status(400).json({ message: 'No valid student rows found (requires college_name, roll_no, and student_name).' });
+    }
+
+    try {
+        const placeholders = sanitized.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const flatValues = sanitized.flat();
+
+        if (db.dbDialect === 'postgres') {
+            await promiseDb.query(
+                `INSERT INTO college_students
+                 (college_name, roll_no, student_name, email, department, year, section, phone, cgpa, attendance_pct, status)
+                 VALUES ${placeholders}
+                 ON CONFLICT (college_name, roll_no) DO UPDATE SET
+                    student_name = EXCLUDED.student_name,
+                    email = COALESCE(EXCLUDED.email, college_students.email),
+                    department = COALESCE(EXCLUDED.department, college_students.department),
+                    year = COALESCE(EXCLUDED.year, college_students.year),
+                    section = COALESCE(EXCLUDED.section, college_students.section),
+                    phone = COALESCE(EXCLUDED.phone, college_students.phone),
+                    cgpa = COALESCE(EXCLUDED.cgpa, college_students.cgpa),
+                    attendance_pct = COALESCE(EXCLUDED.attendance_pct, college_students.attendance_pct),
+                    status = COALESCE(EXCLUDED.status, college_students.status),
+                    updated_at = CURRENT_TIMESTAMP`,
+                flatValues
+            );
+        } else {
+            await promiseDb.query(
+                `INSERT INTO college_students
+                 (college_name, roll_no, student_name, email, department, year, section, phone, cgpa, attendance_pct, status)
+                 VALUES ${placeholders}
+                 ON DUPLICATE KEY UPDATE
+                    student_name = VALUES(student_name),
+                    email = COALESCE(VALUES(email), email),
+                    department = COALESCE(VALUES(department), department),
+                    year = COALESCE(VALUES(year), year),
+                    section = COALESCE(VALUES(section), section),
+                    phone = COALESCE(VALUES(phone), phone),
+                    cgpa = COALESCE(VALUES(cgpa), cgpa),
+                    attendance_pct = COALESCE(VALUES(attendance_pct), attendance_pct),
+                    status = COALESCE(VALUES(status), status)`,
+                flatValues
+            );
+        }
+
+        res.status(201).json({
+            message: `Imported ${sanitized.length} student records successfully.`,
+            imported: sanitized.length,
+        });
+    } catch (e) {
+        console.error('Bulk college student import error:', e);
+        res.status(500).json({ message: 'Error importing college student CSV batch.' });
+    }
+});
+
+// Remove a student record from a college database
+app.delete('/admin/college-students/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ message: 'Invalid student record ID.' });
+    }
+    try {
+        await promiseDb.query('DELETE FROM college_students WHERE id = ?', [id]);
+        res.json({ message: 'Student record deleted from college database.' });
+    } catch (e) {
+        res.status(500).json({ message: 'Error deleting college student record.' });
     }
 });
 

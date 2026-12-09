@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { nodeApi, authService } from '../services/api';
 
@@ -6,6 +6,7 @@ function Signup() {
   const navigate = useNavigate();
   const [userType, setUserType] = useState('college_student'); // 'college_student' | 'public'
   const [collegeName, setCollegeName] = useState('');
+  const [colleges, setColleges] = useState([]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [rollNo, setRollNo] = useState('');
@@ -15,6 +16,20 @@ function Signup() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    nodeApi.get('/colleges')
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data)) {
+          setColleges(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleTypeSwitch = (nextType) => {
     setUserType(nextType);
@@ -244,11 +259,17 @@ function Signup() {
                       <input
                         type="text"
                         className="form-control border-start-0 ps-0"
+                        list="signupCollegesList"
                         placeholder="e.g. PSG College of Technology"
                         value={collegeName}
                         onChange={(e) => setCollegeName(e.target.value)}
                         required
                       />
+                      <datalist id="signupCollegesList">
+                        {colleges.map((c) => (
+                          <option key={c.college_name} value={c.college_name} />
+                        ))}
+                      </datalist>
                     </div>
                   </div>
 

@@ -7,6 +7,7 @@ const Profiles = () => {
   const currentUser = authService.getUser();
   const [userType, setUserType] = useState(currentUser?.user_type || 'college_student');
   const [collegeName, setCollegeName] = useState(currentUser?.college_name || '');
+  const [colleges, setColleges] = useState([]);
   const [studentName, setStudentName] = useState(currentUser?.name || '');
   const [regNo, setRegNo] = useState(currentUser?.roll_no || '');
   const [department, setDepartment] = useState('');
@@ -21,6 +22,13 @@ const Profiles = () => {
 
   useEffect(() => {
     let cancelled = false;
+    nodeApi.get('/colleges')
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data)) {
+          setColleges(res.data);
+        }
+      })
+      .catch(() => {});
     if (email) {
       const cachedUser = authService.getUser();
       nodeApi.get(`/profile/${email}`)
@@ -335,11 +343,17 @@ const Profiles = () => {
                       <input
                         type="text"
                         className="form-control"
+                        list="profileCollegesList"
                         placeholder={userType === 'public' ? 'Optional (Independent Learner)' : 'e.g. PSG College of Technology'}
                         value={collegeName}
                         onChange={(e) => setCollegeName(e.target.value)}
                         required={userType === 'college_student'}
                       />
+                      <datalist id="profileCollegesList">
+                        {colleges.map((c) => (
+                          <option key={c.college_name} value={c.college_name} />
+                        ))}
+                      </datalist>
                     </div>
 
                     <div className="col-md-6">

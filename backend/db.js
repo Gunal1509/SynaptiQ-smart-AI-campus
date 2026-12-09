@@ -180,6 +180,27 @@ async function initPostgresSchema({ bcrypt, primaryAdminEmail, adminSeedPassword
     `);
     await pgPool.query(`CREATE INDEX IF NOT EXISTS idx_login_email_time ON login_activity (email, login_time)`);
 
+    await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS college_students (
+            id SERIAL PRIMARY KEY,
+            college_name VARCHAR(255) NOT NULL,
+            roll_no VARCHAR(100) NOT NULL,
+            student_name VARCHAR(255) NOT NULL,
+            email VARCHAR(255) NULL,
+            department VARCHAR(100) DEFAULT 'IT',
+            year VARCHAR(50) NULL,
+            section VARCHAR(50) NULL,
+            phone VARCHAR(50) NULL,
+            cgpa VARCHAR(20) NULL,
+            attendance_pct VARCHAR(20) NULL,
+            status VARCHAR(30) DEFAULT 'active',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (college_name, roll_no)
+        )
+    `);
+    await pgPool.query(`CREATE INDEX IF NOT EXISTS idx_college_students_college ON college_students (college_name, department)`);
+
     // Safe additive column migrations for existing PostgreSQL deployments
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS user_type VARCHAR(30) DEFAULT 'college_student'`);
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS college_name VARCHAR(255) NULL`);
@@ -339,6 +360,26 @@ async function initMysqlSchema({ bcrypt, primaryAdminEmail, adminSeedPassword, a
             status VARCHAR(50) NOT NULL DEFAULT 'success',
             login_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_login_email_time (email, login_time)
+        )
+    `);
+    await mysqlPromisePool.query(`
+        CREATE TABLE IF NOT EXISTS college_students (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            college_name VARCHAR(255) NOT NULL,
+            roll_no VARCHAR(100) NOT NULL,
+            student_name VARCHAR(255) NOT NULL,
+            email VARCHAR(255) NULL,
+            department VARCHAR(100) DEFAULT 'IT',
+            year VARCHAR(50) NULL,
+            section VARCHAR(50) NULL,
+            phone VARCHAR(50) NULL,
+            cgpa VARCHAR(20) NULL,
+            attendance_pct VARCHAR(20) NULL,
+            status VARCHAR(30) DEFAULT 'active',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_college_roll (college_name, roll_no),
+            INDEX idx_college_students_college (college_name, department)
         )
     `);
     await mysqlPromisePool.query(`
